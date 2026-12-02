@@ -87,7 +87,7 @@ fun VerticalBandSlider(
 
         // Vertical straight slider canvas
         val trackBg = if (enabled) TideColors.outline.copy(alpha = 0.8f) else TideColors.outline.copy(alpha = 0.3f)
-        val centerTickColor = if (enabled) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.15f)
+        val centerTickColor = if (enabled) TideColors.textPrimary.copy(alpha = 0.35f) else TideColors.textPrimary.copy(alpha = 0.15f)
         val activeColor = if (enabled) TideColors.accent else TideColors.textSecondary.copy(alpha = 0.4f)
         val thumbColor = if (enabled) TideColors.accent else TideColors.textSecondary.copy(alpha = 0.5f)
 

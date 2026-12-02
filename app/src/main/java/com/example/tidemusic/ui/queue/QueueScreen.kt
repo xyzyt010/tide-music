@@ -446,6 +446,15 @@ fun QueueScreen(onBack: () -> Unit) {
                 state = multiSelect,
                 allIds = displaySongs.map { it.song.id },
                 playlists = playlists,
+                resolveItemName = { id ->
+                    val s = displaySongs.firstOrNull { it.song.id == id }?.song
+                    s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+                },
+                onRename = { id, newName -> scope.launch { ServiceLocator.repository.renameFile(id, newName) } },
+                onExclude = { ids ->
+                    val targets = displaySongs.map { it.song }.filter { it.id in ids }
+                    scope.launch { ServiceLocator.repository.excludeFoldersAndSongs(emptyList(), targets) }
+                },
                 onDelete = { ids ->
                     val indicesToRemove = displaySongs
                         .filter { it.song.id in ids }

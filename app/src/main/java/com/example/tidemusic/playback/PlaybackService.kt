@@ -80,8 +80,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
         private set
 
     private var lastPublishedMediaId: String? = null
-    private var lastSavedQueueKey: String? = null
-    private var saveStateJob: kotlinx.coroutines.Job? = null
+    private var pausedShutdownJob: kotlinx.coroutines.Job? = null
+    private var lastQueueCount: Int = -1
+    private var lastQueueFirstId: String? = null
 
     companion object {
         const val TAG = "PlaybackService"
@@ -123,6 +124,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
             if (!isEnabled) {
                 try { loudnessEnhancer?.enabled = false } catch (_: Throwable) {}
+                try { loudnessEnhancer?.release() } catch (_: Throwable) {}
+                loudnessEnhancer = null
                 return
             }
 
@@ -199,8 +202,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
                                 Player.EVENT_MEDIA_ITEM_TRANSITION,
                                 Player.EVENT_TIMELINE_CHANGED
                             )
-                            saveState()
-                            syncPlaybackAndNotification(updateMetadataAndQueue = metadataDirty)
+                            val queueDirty = events.contains(Player.EVENT_TIMELINE_CHANGED)
+                            syncPlaybackAndNotification(
+                                updateMetadata = metadataDirty,
+                                updateQueue = queueDirty,
+                            )
                             if (events.containsAny(
                                     Player.EVENT_IS_PLAYING_CHANGED,
                                     Player.EVENT_MEDIA_ITEM_TRANSITION
@@ -213,18 +219,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         Log.e(TAG, "PlaybackService onPlayerError: ${error.errorCodeName} (${error.errorCode})", error)
-                        syncPlaybackAndNotification(updateMetadataAndQueue = false)
+                        syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                     }
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                         val mediaId = mediaItem?.mediaId?.toLongOrNull() ?: -1L
                         if (mediaId > 0L) {
                             serviceScope.launch(Dispatchers.IO) {
-                                val fav = ServiceLocator.repository.getSong(mediaId)?.isFavorite == true
-                                isCurrentSongFavorite = fav
-                                withContext(Dispatchers.Main) {
-                                    syncPlaybackAndNotification(updateMetadataAndQueue = false)
-                                }
+                                isCurrentSongFavorite = ServiceLocator.repository.getSong(mediaId)?.isFavorite == true
                             }
                         }
                     }
@@ -234,7 +236,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                         newPosition: Player.PositionInfo,
                         reason: Int
                     ) {
-                        syncPlaybackAndNotification(updateMetadataAndQueue = false)
+                        publishPlaybackState()
                     }
                 })
             }
@@ -368,6 +370,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                     p.prepare()
                 }
                 p.play()
+                playbackController.maybeRefreshQueueAfterRelaunch(p)
                 syncPlaybackAndNotification()
             } catch (e: Throwable) {
                 Log.e(TAG, "Error in MediaSession onPlay", e)
@@ -401,7 +404,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 else -> PlaybackController.ShuffleMode.QUEUE
             }
             playbackController.setShuffleMode(mode)
-            syncPlaybackAndNotification(updateMetadataAndQueue = false)
+            syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
         }
 
         override fun onSetRepeatMode(repeatMode: Int) {
@@ -411,7 +414,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 else -> Player.REPEAT_MODE_ALL
             }
             playbackController.repeatMode = exoRepeat
-            syncPlaybackAndNotification()
+            syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
         }
 
         override fun onSkipToQueueItem(id: Long) {
@@ -426,7 +429,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         override fun onStop() {
             player?.pause()
-            saveState()
+            playbackController.savePlaybackState(synchronous = true)
             stopForegroundCompat(true)
             stopSelf()
         }
@@ -435,18 +438,18 @@ class PlaybackService : MediaBrowserServiceCompat() {
             when (action) {
                 ACTION_TOGGLE_FAVORITE -> {
                     playbackController.toggleFavoriteCurrentSong()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                 }
                 ACTION_TOGGLE_SHUFFLE -> {
                     playbackController.toggleShuffle()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                 }
                 ACTION_TOGGLE_REPEAT -> {
                     playbackController.cycleRepeat()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                 }
                 ACTION_CLOSE -> {
-                    saveState(synchronous = true)
+                    playbackController.savePlaybackState(synchronous = true)
                     player?.stop()
                     player?.clearMediaItems()
                     stopForegroundCompat(true)
@@ -694,18 +697,30 @@ class PlaybackService : MediaBrowserServiceCompat() {
         )
     }
 
-    private fun syncPlaybackAndNotification(updateMetadataAndQueue: Boolean = true) {
+    private fun syncPlaybackAndNotification(
+        updateMetadata: Boolean = true,
+        updateQueue: Boolean = true,
+    ) {
         try {
             publishPlaybackState()
-            val curId = player?.currentMediaItem?.mediaId
-            if (updateMetadataAndQueue || curId != lastPublishedMediaId) {
+            val p = player
+            val curId = p?.currentMediaItem?.mediaId
+            val count = p?.mediaItemCount ?: 0
+            val firstId = if (count > 0) p?.getMediaItemAt(0)?.mediaId else null
+            if (updateMetadata || curId != lastPublishedMediaId) {
                 updateMetadata()
-                publishQueue()
                 lastPublishedMediaId = curId
             }
+            if (updateQueue && (count != lastQueueCount || firstId != lastQueueFirstId)) {
+                publishQueue()
+                lastQueueCount = count
+                lastQueueFirstId = firstId
+            }
             val notif = buildNotification()
-            val isPlaying = player != null && (player!!.isPlaying || (player!!.playWhenReady && player!!.playbackState != Player.STATE_IDLE && player!!.playbackState != Player.STATE_ENDED))
+            val isPlaying = p != null && (p.isPlaying || (p.playWhenReady && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED))
             if (isPlaying) {
+                pausedShutdownJob?.cancel()
+                pausedShutdownJob = null
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -714,16 +729,44 @@ class PlaybackService : MediaBrowserServiceCompat() {
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "Failed startForeground (FSSR), falling back to notify", e)
-                    val nm = NotificationManagerCompat.from(this)
-                    nm.notify(NOTIFICATION_ID, notif)
+                    NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notif)
                 }
             } else {
                 stopForegroundCompat(false)
-                val nm = NotificationManagerCompat.from(this)
-                nm.notify(NOTIFICATION_ID, notif)
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notif)
+                if (playbackController.taskRemovedByUser) {
+                    scheduleDetachedShutdownIfStopped(p)
+                }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Error in syncPlaybackAndNotification", e)
+        }
+    }
+
+    private fun scheduleDetachedShutdownIfStopped(p: Player?) {
+        val state = p?.playbackState ?: Player.STATE_IDLE
+        val immediatelyStopped = p == null || p.mediaItemCount == 0 || state == Player.STATE_IDLE
+        if (immediatelyStopped) {
+            pausedShutdownJob?.cancel()
+            playbackController.savePlaybackState(synchronous = true)
+            stopForegroundCompat(true)
+            stopSelf()
+            return
+        }
+        if (pausedShutdownJob?.isActive == true) return
+        // Give a brief grace window if paused right after task removal (or 600ms if ended),
+        // then automatically shut down the service & notification cleanly if still not playing.
+        val waitMs = if (state == Player.STATE_ENDED) 600L else 8_000L
+        pausedShutdownJob = serviceScope.launch {
+            kotlinx.coroutines.delay(waitMs)
+            val cur = player
+            val activeNow = cur != null && (cur.isPlaying || (cur.playWhenReady && cur.playbackState != Player.STATE_IDLE && cur.playbackState != Player.STATE_ENDED))
+            if (playbackController.taskRemovedByUser && !activeNow) {
+                Log.i(TAG, "Playback stopped after app removal from Recents — closing service cleanly")
+                playbackController.savePlaybackState(synchronous = true)
+                stopForegroundCompat(true)
+                stopSelf()
+            }
         }
     }
 
@@ -804,84 +847,62 @@ class PlaybackService : MediaBrowserServiceCompat() {
                     if (p.mediaItemCount > 0 || playbackController.hasPendingQueueAction) {
                         return@withContext
                     }
-                    val mediaItems = queueSongs.map { playbackController.mediaItemFor(it) }
-                    if (mediaItems.isNotEmpty()) {
-                        val exactIndex = if (savedSongId != -1L) {
-                            val idx = queueSongs.indexOfFirst { it.id == savedSongId }
-                            if (idx >= 0) idx else savedIndex.coerceIn(0, mediaItems.lastIndex)
-                        } else {
-                            savedIndex.coerceIn(0, mediaItems.lastIndex)
+                    // Keep the exact current song at its saved position while changing the overall queue on launch.
+                    val currentSong = (if (savedSongId != -1L) {
+                        allSongs[savedSongId] ?: queueSongs.firstOrNull { it.id == savedSongId }
+                    } else {
+                        queueSongs.getOrNull(savedIndex)
+                    }) ?: queueSongs.firstOrNull()
+
+                    val (finalQueue, exactIndex, useSequentialTraversal) = when {
+                        savedShuffleMode == PlaybackController.ShuffleMode.ALL && allSongsList.isNotEmpty() -> {
+                            Triple(
+                                playbackController.buildShuffledQueueAroundSong(allSongsList, currentSong),
+                                0,
+                                true,
+                            )
                         }
+                        savedShuffleMode == PlaybackController.ShuffleMode.QUEUE && queueSongs.size > 1 -> {
+                            Triple(
+                                playbackController.buildShuffledQueueAroundSong(queueSongs, currentSong),
+                                0,
+                                true,
+                            )
+                        }
+                        else -> {
+                            val idx = if (savedSongId != -1L) {
+                                val found = queueSongs.indexOfFirst { it.id == savedSongId }
+                                if (found >= 0) found else savedIndex.coerceIn(0, (queueSongs.lastIndex).coerceAtLeast(0))
+                            } else {
+                                savedIndex.coerceIn(0, (queueSongs.lastIndex).coerceAtLeast(0))
+                            }
+                            Triple(queueSongs, idx, false)
+                        }
+                    }
+
+                    val mediaItems = finalQueue.map { playbackController.mediaItemFor(it) }
+                    if (mediaItems.isNotEmpty()) {
                         p.shuffleModeEnabled = savedShuffleMode != PlaybackController.ShuffleMode.OFF
                         p.repeatMode = savedRepeat
-                        p.setMediaItems(mediaItems, exactIndex, savedPosition)
+                        p.setMediaItems(mediaItems, exactIndex.coerceIn(0, mediaItems.lastIndex), savedPosition)
                         if (savedShuffleMode != PlaybackController.ShuffleMode.OFF && mediaItems.size > 1) {
-                            playbackController.applyHardwareEntropyShuffle(p, fixedFirstIndex = exactIndex)
+                            playbackController.applyHardwareEntropyShuffle(
+                                p,
+                                fixedFirstIndex = if (useSequentialTraversal) null else exactIndex,
+                                sequentialTraversal = useSequentialTraversal,
+                            )
                         }
                         playbackController.restoreShuffleState(savedShuffleMode)
+                        if (savedShuffleMode != PlaybackController.ShuffleMode.OFF) {
+                            playbackController.markRestoredFreshQueueForLaunch()
+                        }
                         p.prepare()
-                        syncPlaybackAndNotification(updateMetadataAndQueue = true)
+                        syncPlaybackAndNotification(updateMetadata = true, updateQueue = true)
                     }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Error restoring state", e)
             }
-        }
-    }
-
-    private fun saveState(synchronous: Boolean = false) {
-        try {
-            val p = player ?: return
-            val count = p.mediaItemCount
-            if (count == 0) return // CRITICAL: NEVER overwrite saved queue with empty list
-            val ids = ArrayList<Long>(count)
-            for (i in 0 until count) {
-                val id = p.getMediaItemAt(i).mediaId.toLongOrNull()
-                if (id != null) ids.add(id)
-            }
-            val curIdx = p.currentMediaItemIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
-            val currentSongId = p.currentMediaItem?.mediaId?.toLongOrNull()
-                ?: (if (curIdx in 0 until ids.size) ids[curIdx] else null)
-                ?: -1L
-
-            if (ids.isEmpty() && currentSongId == -1L) return
-
-            val curPos = p.currentPosition.coerceAtLeast(0L)
-            val shuffleEnabled = p.shuffleModeEnabled
-            val shuffleInt = playbackController.shuffleModeState.value.value
-            val repeatModeVal = p.repeatMode
-            val queueKey = if (ids.isEmpty()) null else "${ids.size}_${ids.first()}_${ids.last()}_${ids.hashCode()}"
-            val needWriteQueue = queueKey != null && queueKey != lastSavedQueueKey
-
-            fun writePrefs() {
-                val prefs = getSharedPreferences("playback_state", Context.MODE_PRIVATE)
-                val editor = prefs.edit()
-                if (needWriteQueue) {
-                    editor.putString("queue_ids", ids.joinToString(","))
-                    lastSavedQueueKey = queueKey
-                }
-                if (currentSongId != -1L) {
-                    editor.putLong("current_song_id", currentSongId)
-                }
-                editor.putInt("queue_index", curIdx)
-                editor.putLong("queue_position", curPos)
-                editor.putBoolean("shuffle_mode_enabled", shuffleEnabled)
-                editor.putInt("shuffle_mode_int", shuffleInt)
-                editor.putInt("repeat_mode", repeatModeVal)
-                if (synchronous) editor.commit() else editor.apply()
-            }
-
-            if (synchronous) {
-                saveStateJob?.cancel()
-                writePrefs()
-            } else {
-                saveStateJob?.cancel()
-                saveStateJob = serviceScope.launch(Dispatchers.IO) {
-                    try { writePrefs() } catch (_: Throwable) {}
-                }
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "Error saving state", e)
         }
     }
 
@@ -907,21 +928,22 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 }
                 ACTION_TOGGLE_FAVORITE -> {
                     playbackController.toggleFavoriteCurrentSong()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                     return START_NOT_STICKY
                 }
                 ACTION_TOGGLE_SHUFFLE -> {
                     playbackController.toggleShuffle()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                     return START_NOT_STICKY
                 }
                 ACTION_TOGGLE_REPEAT -> {
                     playbackController.cycleRepeat()
-                    syncPlaybackAndNotification()
+                    syncPlaybackAndNotification(updateMetadata = false, updateQueue = false)
                     return START_NOT_STICKY
                 }
                 ACTION_CLOSE -> {
-                    saveState(synchronous = true)
+                    playbackController.savePlaybackState(synchronous = true)
+                    pausedShutdownJob?.cancel()
                     player?.stop()
                     player?.clearMediaItems()
                     stopForegroundCompat(true)
@@ -937,10 +959,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        saveState(synchronous = true)
+        playbackController.savePlaybackState(synchronous = true)
         val p = player
         val isPlaying = p != null && (p.isPlaying || (p.playWhenReady && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED))
         if (isPlaying) {
+            playbackController.taskRemovedByUser = true
+            pausedShutdownJob?.cancel()
             Log.i(TAG, "App task removed while playing: maintaining active foreground service")
             val notif = buildNotification()
             try {
@@ -953,16 +977,18 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 Log.w(TAG, "Unable to elevate foreground on task removed", e)
             }
         } else {
-            if (p == null || p.mediaItemCount == 0) {
-                stopForegroundCompat(true)
-                stopSelf()
-            }
+            // App removed from Recents while not playing — shut down cleanly so nothing stays in background.
+            playbackController.taskRemovedByUser = true
+            pausedShutdownJob?.cancel()
+            stopForegroundCompat(true)
+            stopSelf()
         }
     }
 
     override fun onDestroy() {
+        pausedShutdownJob?.cancel()
         if (player != null && player!!.mediaItemCount > 0) {
-            saveState(synchronous = true)
+            playbackController.savePlaybackState(synchronous = true)
         }
         try {
             unregisterReceiver(volumeReceiver)

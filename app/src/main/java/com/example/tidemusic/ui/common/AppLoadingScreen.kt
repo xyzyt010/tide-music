@@ -53,8 +53,10 @@ import com.example.tidemusic.theme.TideColors
 fun SubtleRunningBlueLine(
     modifier: Modifier = Modifier,
     lineHeight: Dp = 2.5.dp,
-    trackColor: Color = Color.White.copy(alpha = 0.08f),
+    trackColor: Color = TideColors.outline,
 ) {
+    val accentColor = TideColors.accent
+    val secondaryGlow = if (TideColors.gradientStart != Color.Transparent) TideColors.gradientStart else TideColors.accentPressed
     val infiniteTransition = rememberInfiniteTransition(label = "blue_line")
     val progress by infiniteTransition.animateFloat(
         initialValue = -0.4f,
@@ -82,9 +84,9 @@ fun SubtleRunningBlueLine(
                 brush = Brush.horizontalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color(0xFF2979FF).copy(alpha = 0.65f),
-                        Color(0xFF00E5FF),
-                        Color(0xFF2979FF).copy(alpha = 0.65f),
+                        accentColor.copy(alpha = 0.65f),
+                        secondaryGlow,
+                        accentColor.copy(alpha = 0.65f),
                         Color.Transparent,
                     ),
                     startX = startX,
@@ -134,6 +136,8 @@ fun AppLoadingScreen(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = 36.dp),
         ) {
+            val splashAccent = TideColors.accent
+            val splashGradEnd = if (TideColors.gradientStart != Color.Transparent) TideColors.gradientStart else TideColors.accentPressed
             Box(contentAlignment = Alignment.Center) {
                 if (scanProgress?.isScanning == true) {
                     Box(
@@ -141,7 +145,7 @@ fun AppLoadingScreen(
                             .size(88.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
-                            .border(1.5.dp, Color(0xFF00E5FF).copy(alpha = pulseAlpha), CircleShape)
+                            .border(1.5.dp, splashAccent.copy(alpha = pulseAlpha), CircleShape)
                     )
                 }
 
@@ -151,7 +155,7 @@ fun AppLoadingScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(Color(0xFF2979FF), Color(0xFF00E5FF))
+                                listOf(splashAccent, splashGradEnd)
                             )
                         ),
                     contentAlignment = Alignment.Center,
@@ -194,7 +198,7 @@ fun AppLoadingScreen(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = if (isScanning) Color(0xFF00E5FF) else TideColors.textSecondary,
+                color = if (isScanning) splashAccent else TideColors.textSecondary,
                 textAlign = TextAlign.Center,
             )
 

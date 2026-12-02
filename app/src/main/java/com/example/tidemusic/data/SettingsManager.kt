@@ -6,15 +6,73 @@ import com.example.tidemusic.ui.common.SortCriteria
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+/**
+ * Visual style presets — each supplies a complete palette + visual effect configuration.
+ * Custom colors from the RGB pickers layer on top of whatever style is active.
+ */
+enum class UiStyle(val label: String, val description: String) {
+    /** True black AMOLED dark — the original Tide Music look. */
+    AMOLED_DARK("AMOLED Dark", "True black for OLED screens"),
+    /** Warm, airy paper-white with soft terracotta accents. */
+    AIRY_LIGHT("Airy Light", "Warm minimalist light theme"),
+    /** Deep navy with aurora-inspired gradient shimmer. */
+    MIDNIGHT_AURORA("Midnight Aurora", "Deep navy with cyan-violet aurora"),
+    /** Rich espresso tones with golden amber accents — vinyl warmth. */
+    WARM_VINYL("Warm Vinyl", "Retro amber on espresso brown"),
+}
+
 class SettingsManager(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("tide_settings", Context.MODE_PRIVATE)
 
-    private val _isDarkMode = MutableStateFlow(prefs.getBoolean("dark_mode", true))
+    private fun readInitialUiStyle(): UiStyle {
+        val raw = prefs.getString("ui_style", null)
+        if (raw != null) {
+            try {
+                return UiStyle.valueOf(raw)
+            } catch (_: Exception) {}
+        }
+        return UiStyle.AIRY_LIGHT
+    }
+
+    /** Active UI style preset. Defaults to Airy Light (the new default). */
+    private val _uiStyle = MutableStateFlow(readInitialUiStyle())
+    val uiStyle: StateFlow<UiStyle> = _uiStyle
+
+    private val _isDarkMode = MutableStateFlow(_uiStyle.value != UiStyle.AIRY_LIGHT)
     val isDarkMode: StateFlow<Boolean> = _isDarkMode
 
     fun setDarkMode(enabled: Boolean) {
-        prefs.edit().putBoolean("dark_mode", enabled).apply()
+        val nextStyle = if (enabled) {
+            if (_uiStyle.value == UiStyle.AIRY_LIGHT) UiStyle.AMOLED_DARK else _uiStyle.value
+        } else {
+            UiStyle.AIRY_LIGHT
+        }
+        prefs.edit()
+            .putBoolean("dark_mode", enabled)
+            .putString("ui_style", nextStyle.name)
+            .apply()
         _isDarkMode.value = enabled
+        _uiStyle.value = nextStyle
+    }
+
+    fun setUiStyle(style: UiStyle, clearCustomColors: Boolean = true) {
+        val isDark = style != UiStyle.AIRY_LIGHT
+        val editor = prefs.edit()
+            .putString("ui_style", style.name)
+            .putBoolean("dark_mode", isDark)
+        if (clearCustomColors) {
+            editor.remove("custom_theme_color")
+                .remove("custom_highlight_color")
+                .remove("custom_text_color")
+        }
+        editor.apply()
+        if (clearCustomColors) {
+            _customThemeColor.value = null
+            _customHighlightColor.value = null
+            _customTextColor.value = null
+        }
+        _uiStyle.value = style
+        _isDarkMode.value = isDark
     }
 
     /** Custom theme (background) color in ARGB Int, or null for default OLED black / white. */
@@ -140,12 +198,70 @@ class SettingsManager(context: Context) {
         prefs.edit().putString("sort_criteria_$key", str).apply()
     }
 
+    private val _excludedFolders = MutableStateFlow(
+        prefs.getStringSet("excluded_folders", emptySet())?.toSet() ?: emptySet()
+    )
+    val excludedFoldersFlow: StateFlow<Set<String>> = _excludedFolders
+
     fun getExcludedFolders(): Set<String> {
-        return prefs.getStringSet("excluded_folders", emptySet()) ?: emptySet()
+        return prefs.getStringSet("excluded_folders", emptySet())?.toSet() ?: emptySet()
     }
 
     fun saveExcludedFolders(folders: Set<String>) {
-        prefs.edit().putStringSet("excluded_folders", folders).apply()
+        val normalized = folders.map { it.trimEnd('/').ifBlank { it } }.toSet()
+        prefs.edit().putStringSet("excluded_folders", normalized).apply()
+        _excludedFolders.value = normalized
+    }
+
+    private val _excludedSongs = MutableStateFlow(
+        prefs.getStringSet("excluded_songs", emptySet())?.toSet() ?: emptySet()
+    )
+    val excludedSongsFlow: StateFlow<Set<String>> = _excludedSongs
+
+    fun getExcludedSongs(): Set<String> {
+        return prefs.getStringSet("excluded_songs", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveExcludedSongs(songs: Set<String>) {
+        val snapshot = songs.toSet()
+        prefs.edit().putStringSet("excluded_songs", snapshot).apply()
+        _excludedSongs.value = snapshot
+    }
+
+    fun isTrackExcluded(
+        filePath: String,
+        songId: Long = -1L,
+        excludedFolders: Set<String> = getExcludedFolders(),
+        excludedSongs: Set<String> = getExcludedSongs(),
+    ): Boolean = isPathExcluded(filePath, songId, excludedFolders, excludedSongs)
+
+    companion object {
+        fun isPathExcluded(
+            filePath: String,
+            songId: Long = -1L,
+            excludedFolders: Set<String>,
+            excludedSongs: Set<String>,
+        ): Boolean {
+            if (filePath.isNotBlank()) {
+                for (ex in excludedFolders) {
+                    val cleanEx = ex.trimEnd('/')
+                    if (cleanEx.isNotEmpty() && (
+                            filePath.equals(cleanEx, ignoreCase = true) ||
+                            filePath.startsWith("$cleanEx/", ignoreCase = true)
+                        )
+                    ) {
+                        return true
+                    }
+                }
+                if (excludedSongs.any { it.equals(filePath, ignoreCase = true) }) {
+                    return true
+                }
+            }
+            if (songId > 0L && excludedSongs.contains("id:$songId")) {
+                return true
+            }
+            return false
+        }
     }
 
     fun getCustomIncludeFolders(): Set<String> {

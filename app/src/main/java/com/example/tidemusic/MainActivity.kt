@@ -12,8 +12,21 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,9 +36,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import com.example.tidemusic.di.ServiceLocator
+import com.example.tidemusic.theme.TideColors
 import com.example.tidemusic.theme.TideMusicTheme
 import com.example.tidemusic.ui.AppShell
 import com.example.tidemusic.ui.LocalMediaController
@@ -42,12 +59,23 @@ class MainActivity : ComponentActivity() {
 
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val deepLinkFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private val showBackgroundPromptFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         // Deliberately no all-files settings redirect here (see above).
         triggerLibraryScan(force = true)
+        if (hasAllPermissions() &&
+            com.example.tidemusic.util.BatteryOptimizationHelper.shouldShowBackgroundPermissionPrompt(this)
+        ) {
+            showBackgroundPromptFlow.value = true
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ServiceLocator.playbackController.taskRemovedByUser = false
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -56,8 +84,13 @@ class MainActivity : ComponentActivity() {
         intent.dataString?.let { deepLinkFlow.value = it }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (savedInstanceState == null) {
+            ServiceLocator.playbackController.markAppUiLaunched()
+        }
 
         // lock the player deep-link intent: open the Player screen if the system routed us here.
         val initialDeepLink = intent?.dataString
@@ -77,6 +110,7 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(!hasCompletedOnboarding && !hasAllPermissions())
                 }
                 var splashVisible by remember { mutableStateOf(true) }
+                val showBgPrompt by showBackgroundPromptFlow.collectAsState()
 
                 LaunchedEffect(Unit) {
                     if (!hasCompletedOnboarding) {
@@ -90,6 +124,11 @@ class MainActivity : ComponentActivity() {
                         delay(300L)
                     }
                     splashVisible = false
+                    if (hasCompletedOnboarding && hasAllPermissions() &&
+                        com.example.tidemusic.util.BatteryOptimizationHelper.shouldShowBackgroundPermissionPrompt(context)
+                    ) {
+                        showBackgroundPromptFlow.value = true
+                    }
                 }
 
                 LaunchedEffect(Unit) {
@@ -125,6 +164,59 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+
+                        if (showBgPrompt && !showGuide && !splashVisible) {
+                            BasicAlertDialog(
+                                onDismissRequest = {
+                                    com.example.tidemusic.util.BatteryOptimizationHelper.markPrompted(context)
+                                    showBackgroundPromptFlow.value = false
+                                },
+                                content = {
+                                    Column(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(TideColors.surfaceElevated)
+                                            .padding(24.dp)
+                                            .width(310.dp),
+                                    ) {
+                                        Text(
+                                            text = "Allow Background Playback",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = TideColors.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "Allow Tide Music to run unrestricted in the background so music keeps playing even if you remove the app from Recent Apps. When music stops, it closes itself automatically.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TideColors.textSecondary,
+                                            modifier = Modifier.padding(top = 10.dp),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    com.example.tidemusic.util.BatteryOptimizationHelper.markPrompted(context)
+                                                    showBackgroundPromptFlow.value = false
+                                                },
+                                            ) {
+                                                Text("Not now", color = TideColors.textSecondary)
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    com.example.tidemusic.util.BatteryOptimizationHelper.markPrompted(context)
+                                                    showBackgroundPromptFlow.value = false
+                                                    com.example.tidemusic.util.BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                                                },
+                                            ) {
+                                                Text("Allow", color = TideColors.accent, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -153,6 +245,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         ServiceLocator.playbackController.savePlaybackState(synchronous = true)
+        (application as? TideMusicApp)?.trimUiCachesForBackground()
     }
 
     private fun hasAllPermissions(): Boolean {

@@ -96,7 +96,7 @@ fun WelcomeGuideDialog(
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(
                                     if (isSelected) TideColors.accent
-                                    else Color.White.copy(alpha = 0.20f)
+                                    else TideColors.textPrimary.copy(alpha = 0.20f)
                                 )
                         )
                     }
@@ -107,7 +107,7 @@ fun WelcomeGuideDialog(
                         onClick = { currentStep = 2 },
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TideColors.textSecondary),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TideColors.outline),
                         modifier = Modifier.height(34.dp),
                     ) {
                         Text("Skip", fontSize = 12.sp)
@@ -154,7 +154,7 @@ fun WelcomeGuideDialog(
                             .weight(1f)
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TideColors.outline),
                     ) {
                         Text("Back", color = TideColors.textPrimary, fontWeight = FontWeight.SemiBold)
                     }
@@ -322,7 +322,7 @@ private fun PermissionStepPage() {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(TideColors.surfaceElevated)
-                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                .border(1.dp, TideColors.outline, RoundedCornerShape(16.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

@@ -1,16 +1,19 @@
 package com.example.tidemusic
 
 import android.app.Application
-import com.example.tidemusic.di.ServiceLocator
-
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.example.tidemusic.di.ServiceLocator
+import com.example.tidemusic.playback.SongArtworkCache
 import com.example.tidemusic.util.AudioArtworkFetcher
 import com.example.tidemusic.util.SongArtworkKeyer
 
 /**
- * TideMusicApp — manually wires the [ServiceLocator] at process start.
+ * TideMusicApp — manually wires the [ServiceLocator] at process start and evicts
+ * heavy UI bitmap caches whenever the UI moves to the background.
  */
 class TideMusicApp : Application(), SingletonImageLoader.Factory {
     companion object {
@@ -26,7 +29,7 @@ class TideMusicApp : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 coil3.memory.MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
             .build()
@@ -42,12 +45,31 @@ class TideMusicApp : Application(), SingletonImageLoader.Factory {
         // yt-dlp downloader's --force-ipv4 flag. SEE YtDlpDownloadManager.kt.
         System.setProperty("java.net.preferIPv4Stack", "true")
 
-        // yt-dlp / FFmpeg are deliberately NOT initialized here. Their payload is ~90 MB
-        // per ABI of native binaries (libpython.zip.so + libffmpeg.zip.so): unzipping it,
-        // spinning up Python and running a nightly network update on every cold start
-        // used to keep RAM/CPU/disk busy all the time even when the user never downloads.
-        // They are now loaded lazily by YtDlpInitializer.ensureInitialized() from
-        // YtDlpDownloadManager.enqueueDownload(), i.e. only when a download is requested.
-        // The "Download" playlist is likewise created on demand in DownloadViewModel.
+        // Evict heavy decoded UI artwork caches as soon as the app UI hides or memory pressure rises,
+        // keeping background music playback memory footprint minimal.
+        registerComponentCallbacks(object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                @Suppress("DEPRECATION")
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                    trimUiCachesForBackground()
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) {}
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                trimUiCachesForBackground()
+            }
+        })
+    }
+
+    fun trimUiCachesForBackground() {
+        try {
+            SingletonImageLoader.get(this).memoryCache?.clear()
+        } catch (_: Throwable) {}
+        try {
+            SongArtworkCache.trimForBackground(ServiceLocator.playbackController.currentMediaId)
+        } catch (_: Throwable) {}
     }
 }

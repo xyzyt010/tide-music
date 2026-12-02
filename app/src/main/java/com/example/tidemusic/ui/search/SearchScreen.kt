@@ -207,7 +207,7 @@ fun SearchScreen(
 
     val borderColor = lerp(
         start = TideColors.outline,
-        stop = Color.White,
+        stop = TideColors.textPrimary,
         fraction = glowProgress
     )
     val borderWidth = lerp(1.dp, 1.8.dp, glowProgress)
@@ -382,6 +382,15 @@ fun SearchScreen(
                 state = multiSelect,
                 allIds = sortedResults.map { it.id },
                 playlists = playlists,
+                resolveItemName = { id ->
+                    val s = sortedResults.firstOrNull { it.id == id }
+                    s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+                },
+                onRename = { id, newName -> scope.launch { ServiceLocator.repository.renameFile(id, newName) } },
+                onExclude = { ids ->
+                    val targets = sortedResults.filter { it.id in ids }
+                    scope.launch { ServiceLocator.repository.excludeFoldersAndSongs(emptyList(), targets) }
+                },
                 onDelete = { ids -> scope.launch { ServiceLocator.repository.deletePermanently(ids.toList()) } },
                 onAddToPlaylist = { playlistId, songIds -> scope.launch { ServiceLocator.repository.addSongsToPlaylist(playlistId, songIds) } },
                 modifier = Modifier.align(Alignment.BottomCenter),

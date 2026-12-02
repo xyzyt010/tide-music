@@ -152,8 +152,8 @@ fun RgbColorPickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                        .background(TideColors.surface)
+                        .border(1.dp, TideColors.outline, RoundedCornerShape(16.dp))
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -170,7 +170,7 @@ fun RgbColorPickerDialog(
                                 .size(50.dp)
                                 .clip(CircleShape)
                                 .background(initialColor)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                                .border(1.5.dp, TideColors.outline, CircleShape)
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -200,7 +200,7 @@ fun RgbColorPickerDialog(
                                 .size(50.dp)
                                 .clip(CircleShape)
                                 .background(currentColor)
-                                .border(2.dp, Color.White, CircleShape),
+                                .border(2.dp, TideColors.textPrimary, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             if (target == ColorTarget.TEXT) {
@@ -269,7 +269,7 @@ fun RgbColorPickerDialog(
                         .height(28.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Brush.horizontalGradient(hueColors))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                        .border(1.dp, TideColors.outline, RoundedCornerShape(14.dp))
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
                                 val ratio = (offset.x / size.width).coerceIn(0f, 1f)
@@ -377,7 +377,7 @@ fun RgbColorPickerDialog(
                                 .background(preset)
                                 .border(
                                     width = if (toHex(preset) == toHex(currentColor)) 2.5.dp else 1.dp,
-                                    color = if (toHex(preset) == toHex(currentColor)) Color.White else Color.White.copy(alpha = 0.25f),
+                                    color = if (toHex(preset) == toHex(currentColor)) TideColors.textPrimary else TideColors.outline,
                                     shape = CircleShape
                                 )
                                 .clickable {

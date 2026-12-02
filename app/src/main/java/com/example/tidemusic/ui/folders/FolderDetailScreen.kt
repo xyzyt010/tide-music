@@ -1,6 +1,9 @@
 package com.example.tidemusic.ui.folders
 
-import androidx.compose.foundation.clickable
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,16 +11,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.basicMarquee
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,7 +42,10 @@ import com.example.tidemusic.playback.PlaybackController
 import com.example.tidemusic.theme.TideColors
 import com.example.tidemusic.ui.common.MultiSelectActionBar
 import com.example.tidemusic.ui.common.SongRow
+import com.example.tidemusic.ui.common.SortCriteria
+import com.example.tidemusic.ui.common.SortDropdown
 import com.example.tidemusic.ui.common.ThinTopBar
+import com.example.tidemusic.ui.common.applySortCriteria
 import com.example.tidemusic.ui.common.rememberMultiSelectState
 import com.example.tidemusic.ui.common.verticalScrollbar
 import com.example.tidemusic.ui.rememberTideViewModel
@@ -40,18 +54,8 @@ import com.example.tidemusic.util.formatCount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import com.example.tidemusic.ui.common.SortCriteria
-import com.example.tidemusic.ui.common.SortDropdown
-import com.example.tidemusic.ui.common.applySortCriteria
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 class FolderDetailViewModel(
     private val repository: LibraryRepository,
@@ -114,17 +118,22 @@ fun FolderDetailScreen(
     val multiSelect = rememberMultiSelectState()
     val playlists by ServiceLocator.repository.observePlaylists().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var showSortDropdown by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = multiSelect.active) {
+        multiSelect.clear()
+    }
+
     val folderName = folder?.path?.substringAfterLast('/') ?: path.substringAfterLast('/')
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(TideColors.background)) {
         ThinTopBar(
             title = folderName.ifBlank { "Folder" },
             onBack = onBack,
             trailing = {
                 Box {
                     IconButton(onClick = { showSortDropdown = true }) {
-                        Icon(Icons.Rounded.Sort, contentDescription = "Sort")
+                        Icon(Icons.Rounded.Sort, contentDescription = "Sort", tint = TideColors.textPrimary)
                     }
                     SortDropdown(
                         expanded = showSortDropdown,
@@ -161,15 +170,19 @@ fun FolderDetailScreen(
                             color = TideColors.textSecondary,
                             fontWeight = FontWeight.Bold,
                         )
-                        androidx.compose.material3.HorizontalDivider(
+                        HorizontalDivider(
                             modifier = Modifier.padding(top = 12.dp),
-                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f),
+                            color = TideColors.outline,
                             thickness = 1.dp
                         )
                     }
                 }
                 items(children, key = { it.id }) { child ->
-                    FolderRow(folder = child, onClick = { onFolderClick(child) })
+                    FolderRow(
+                        folder = child,
+                        onClick = { onFolderClick(child) },
+                        multiSelect = multiSelect,
+                    )
                 }
                 items(songs, key = { it.id }) { song ->
                     val index = songs.indexOf(song)
@@ -183,12 +196,63 @@ fun FolderDetailScreen(
             }
             MultiSelectActionBar(
                 state = multiSelect,
-                allIds = songs.map { it.id },
+                allIds = remember(children, songs) {
+                    children.map { it.id } + songs.map { it.id }
+                },
                 playlists = playlists,
-                onDelete = { ids -> scope.launch { ServiceLocator.repository.deletePermanently(ids.toList()) } },
-                onAddToPlaylist = { playlistId, songIds -> scope.launch { ServiceLocator.repository.addSongsToPlaylist(playlistId, songIds) } },
                 modifier = Modifier.align(Alignment.BottomCenter),
-                onRename = { id, newName -> scope.launch { ServiceLocator.repository.renameFile(id, newName) } }
+                resolveIsFolder = { id -> children.any { it.id == id } },
+                resolveItemName = { id ->
+                    val sub = children.firstOrNull { it.id == id }
+                    if (sub != null) {
+                        sub.path.substringAfterLast('/').ifBlank { sub.path }
+                    } else {
+                        val s = songs.firstOrNull { it.id == id }
+                        s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+                    }
+                },
+                onRename = { id, newName ->
+                    val sub = children.firstOrNull { it.id == id }
+                    scope.launch {
+                        val ok = if (sub != null) {
+                            ServiceLocator.repository.renameFolder(sub.path, newName)
+                        } else {
+                            ServiceLocator.repository.renameFile(id, newName)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "Renamed" else "Could not rename (check All-Files Access)",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onDelete = { ids ->
+                    val folderPaths = children.filter { it.id in ids }.map { it.path }
+                    val songIds = songs.filter { it.id in ids }.map { it.id }
+                    scope.launch {
+                        ServiceLocator.repository.deleteFoldersAndSongsPermanently(folderPaths, songIds)
+                        Toast.makeText(context, "Deleted permanently", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onExclude = { ids ->
+                    val folderPaths = children.filter { it.id in ids }.map { it.path }
+                    val targetSongs = songs.filter { it.id in ids }
+                    scope.launch {
+                        ServiceLocator.repository.excludeFoldersAndSongs(folderPaths, targetSongs)
+                        Toast.makeText(context, "Excluded from library", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onAddToPlaylist = { playlistId, selectedIds ->
+                    val folderPaths = children.filter { it.id in selectedIds }.map { it.path }
+                    val directSongIds = songs.filter { it.id in selectedIds }.map { it.id }
+                    scope.launch {
+                        val subSongIds = ServiceLocator.repository.getSongIdsInFolders(folderPaths)
+                        val combined = (directSongIds + subSongIds).distinct()
+                        if (combined.isNotEmpty()) {
+                            ServiceLocator.repository.addSongsToPlaylist(playlistId, combined)
+                        }
+                    }
+                },
             )
         }
     }

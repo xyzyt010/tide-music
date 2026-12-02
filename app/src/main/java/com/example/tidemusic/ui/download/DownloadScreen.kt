@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
@@ -73,6 +72,7 @@ import com.example.tidemusic.ui.common.SongRow
 import com.example.tidemusic.ui.common.ThinTopBar
 import com.example.tidemusic.ui.common.rememberMultiSelectState
 import com.example.tidemusic.ui.rememberTideViewModel
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -115,12 +115,28 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
 
     Column(Modifier.fillMaxSize().background(TideColors.background)) {
         if (multiSelect.active) {
+            val allSongIds = ytDlpSongs.map { it.id }
+            val allSelected = allSongIds.isNotEmpty() && allSongIds.all { multiSelect.isSelected(it) }
             ThinTopBar(
                 title = "${multiSelect.count} Selected",
                 onBack = { multiSelect.clear() },
                 trailing = {
-                    IconButton(onClick = { multiSelect.selectAll(ytDlpSongs.map { it.id }) }) {
-                        Icon(Icons.Rounded.SelectAll, "Select all", tint = TideColors.textPrimary)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (allSelected) multiSelect.clear() else multiSelect.selectAll(allSongIds)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        com.example.tidemusic.ui.common.TickmarkBox(checked = allSelected)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Select all",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (allSelected) TideColors.accent else TideColors.textPrimary,
+                        )
                     }
                 },
             )
@@ -515,10 +531,32 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
             }
         }
 
+        val downloadScope = androidx.compose.runtime.rememberCoroutineScope()
+        val downloadCtx = androidx.compose.ui.platform.LocalContext.current
         MultiSelectActionBar(
             state = multiSelect,
             allIds = ytDlpSongs.map { it.id },
             playlists = playlists,
+            resolveItemName = { id ->
+                val s = ytDlpSongs.firstOrNull { it.id == id }
+                s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+            },
+            onRename = { id, newName ->
+                downloadScope.launch {
+                    val ok = com.example.tidemusic.di.ServiceLocator.repository.renameFile(id, newName)
+                    android.widget.Toast.makeText(
+                        downloadCtx,
+                        if (ok) "Renamed" else "Could not rename file",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            onExclude = { ids ->
+                val targets = ytDlpSongs.filter { it.id in ids }
+                downloadScope.launch {
+                    com.example.tidemusic.di.ServiceLocator.repository.excludeFoldersAndSongs(emptyList(), targets)
+                }
+            },
             onDelete = { ids ->
                 viewModel.deleteMultipleSongsPermanently(ids)
                 multiSelect.clear()

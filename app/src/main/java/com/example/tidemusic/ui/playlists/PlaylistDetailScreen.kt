@@ -145,7 +145,11 @@ class PlaylistDetailViewModel(
     }
 
     fun shuffleAll() {
-        playback.shuffleAll(_songs.value)
+        if (currentPlaylist?.id == com.example.tidemusic.domain.BuiltInPlaylistIds.ALL_SONGS) {
+            playback.shuffleAll(_songs.value)
+        } else {
+            playback.shuffleQueue(_songs.value)
+        }
     }
 
     fun playCustomList(list: List<Song>, startIndex: Int = 0) {
@@ -156,7 +160,7 @@ class PlaylistDetailViewModel(
     }
 
     fun shuffleCustomList(list: List<Song>) {
-        playback.shuffleAll(list)
+        playback.shuffleQueue(list)
     }
 }
 
@@ -464,8 +468,23 @@ fun PlaylistDetailScreen(
             }
             MultiSelectActionBar(
                 state = multiSelect,
-                allIds = songs.map { it.id },
+                allIds = effectiveSongs.map { it.id },
                 playlists = playlists,
+                resolveItemName = { id ->
+                    val s = effectiveSongs.firstOrNull { it.id == id }
+                    s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+                },
+                onRename = { id, newName ->
+                    scope.launch {
+                        ServiceLocator.repository.renameFile(id, newName)
+                    }
+                },
+                onExclude = { ids ->
+                    val targets = effectiveSongs.filter { it.id in ids }
+                    scope.launch {
+                        ServiceLocator.repository.excludeFoldersAndSongs(emptyList(), targets)
+                    }
+                },
                 onDelete = { ids ->
                     scope.launch {
                         try {

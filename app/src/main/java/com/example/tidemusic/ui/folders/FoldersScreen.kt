@@ -1,29 +1,36 @@
 package com.example.tidemusic.ui.folders
 
-import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -47,7 +55,10 @@ import com.example.tidemusic.di.ServiceLocator
 import com.example.tidemusic.domain.Folder
 import com.example.tidemusic.domain.LibraryRepository
 import com.example.tidemusic.theme.TideColors
+import com.example.tidemusic.ui.common.MultiSelectActionBar
+import com.example.tidemusic.ui.common.MultiSelectState
 import com.example.tidemusic.ui.common.ThinTopBar
+import com.example.tidemusic.ui.common.rememberMultiSelectState
 import com.example.tidemusic.ui.common.verticalScrollbar
 import com.example.tidemusic.ui.rememberTideViewModel
 import com.example.tidemusic.util.formatAggregateDuration
@@ -57,6 +68,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class FoldersViewModel(
     private val repository: LibraryRepository,
@@ -66,19 +78,19 @@ class FoldersViewModel(
 
     fun excludeFolder(path: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val current = ServiceLocator.settingsManager.getExcludedFolders().toMutableSet()
-            current.add(path)
-            ServiceLocator.settingsManager.saveExcludedFolders(current)
-            repository.rescanFull()
+            repository.excludeFoldersAndSongs(listOf(path), emptyList())
         }
     }
 
-    fun removeExclusion(path: String) {
+    fun removeFolderExclusion(path: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val current = ServiceLocator.settingsManager.getExcludedFolders().toMutableSet()
-            current.remove(path)
-            ServiceLocator.settingsManager.saveExcludedFolders(current)
-            repository.rescanFull()
+            repository.includeBackFolder(path)
+        }
+    }
+
+    fun removeSongExclusion(entry: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.includeBackSong(entry)
         }
     }
 
@@ -96,20 +108,25 @@ fun FoldersScreen(
     viewModel: FoldersViewModel = rememberTideViewModel { FoldersViewModel(it.repository) },
 ) {
     val roots by viewModel.roots.collectAsState()
+    val playlists by ServiceLocator.repository.observePlaylists().collectAsState(initial = emptyList())
+    val multiSelect = rememberMultiSelectState()
     var showMenu by remember { mutableStateOf(false) }
     var showExclusionsDialog by remember { mutableStateOf(false) }
-    var folderToExclude by remember { mutableStateOf<Folder?>(null) }
     val scope = rememberCoroutineScope()
-    val folderAccessLauncherCtx = LocalContext.current
+    val context = LocalContext.current
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    BackHandler(enabled = multiSelect.active) {
+        multiSelect.clear()
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(TideColors.background)) {
         ThinTopBar(
             title = "Folders",
             onBack = onBack,
             trailing = {
                 Box {
                     IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Folder Settings")
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Folder Settings", tint = TideColors.textPrimary)
                     }
                     com.example.tidemusic.ui.common.CenteredOverflowMenu(
                         visible = showMenu,
@@ -118,7 +135,7 @@ fun FoldersScreen(
                     ) {
                         com.example.tidemusic.ui.common.CenteredMenuItem(
                             icon = Icons.Rounded.FolderOff,
-                            label = "Folder Exclusion / Inclusion",
+                            label = "Folder & Song Exclusion / Inclusion",
                         ) {
                             showMenu = false
                             showExclusionsDialog = true
@@ -140,7 +157,7 @@ fun FoldersScreen(
                                 label = "Grant All-Files Access (optional)",
                             ) {
                                 showMenu = false
-                                grantAllFilesAccess(folderAccessLauncherCtx)
+                                grantAllFilesAccess(context)
                             }
                         }
                     }
@@ -149,61 +166,91 @@ fun FoldersScreen(
         )
 
         val listState = com.example.tidemusic.ui.common.rememberScrollMemoryState("folders_list", roots.size)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .weight(1f)
-                .padding(top = 8.dp)
-                .verticalScrollbar(listState)
-        ) {
-            items(roots, key = { it.id }) { folder ->
-                FolderRow(
-                    folder = folder,
-                    onClick = { onFolderClick(folder) },
-                    onLongClick = { folderToExclude = folder }
-                )
+        Box(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 8.dp)
+                    .verticalScrollbar(listState)
+            ) {
+                items(roots, key = { it.id }) { folder ->
+                    FolderRow(
+                        folder = folder,
+                        onClick = { onFolderClick(folder) },
+                        multiSelect = multiSelect,
+                    )
+                }
             }
+
+            MultiSelectActionBar(
+                state = multiSelect,
+                allIds = roots.map { it.id },
+                playlists = playlists,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                resolveIsFolder = { true },
+                resolveItemName = { id ->
+                    roots.firstOrNull { it.id == id }?.path?.substringAfterLast('/')?.ifBlank { "Folder" } ?: ""
+                },
+                onRename = { id, newName ->
+                    val target = roots.firstOrNull { it.id == id } ?: return@MultiSelectActionBar
+                    scope.launch {
+                        val ok = ServiceLocator.repository.renameFolder(target.path, newName)
+                        Toast.makeText(
+                            context,
+                            if (ok) "Folder renamed" else "Could not rename folder (check All-Files Access)",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onDelete = { ids ->
+                    val folderPaths = roots.filter { it.id in ids }.map { it.path }
+                    scope.launch {
+                        ServiceLocator.repository.deleteFoldersAndSongsPermanently(folderPaths, emptyList())
+                        Toast.makeText(context, "Deleted selected folder(s)", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onExclude = { ids ->
+                    val folderPaths = roots.filter { it.id in ids }.map { it.path }
+                    scope.launch {
+                        ServiceLocator.repository.excludeFoldersAndSongs(folderPaths, emptyList())
+                        Toast.makeText(context, "Excluded from library", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onAddToPlaylist = { playlistId, selectedIds ->
+                    val folderPaths = roots.filter { it.id in selectedIds }.map { it.path }
+                    scope.launch {
+                        val songIds = ServiceLocator.repository.getSongIdsInFolders(folderPaths)
+                        if (songIds.isNotEmpty()) {
+                            ServiceLocator.repository.addSongsToPlaylist(playlistId, songIds)
+                        }
+                    }
+                },
+            )
         }
     }
 
-    // Long press exclude confirmation
-    folderToExclude?.let { folder ->
-        AlertDialog(
-            onDismissRequest = { folderToExclude = null },
-            title = { Text("Exclude Folder") },
-            text = { Text("Do you want to exclude '${folder.path}' from music scanning?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.excludeFolder(folder.path)
-                    folderToExclude = null
-                }) {
-                    Text("Exclude", color = TideColors.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { folderToExclude = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Exclusion Management Dialog
+    // Exclusion Management Dialog (Folders + Songs)
     if (showExclusionsDialog) {
-        val excludedFolders = remember { ServiceLocator.settingsManager.getExcludedFolders().toList() }
+        val excludedFolders by ServiceLocator.settingsManager.excludedFoldersFlow.collectAsState()
+        val excludedSongs by ServiceLocator.settingsManager.excludedSongsFlow.collectAsState()
         var customPath by remember { mutableStateOf("") }
 
         AlertDialog(
             onDismissRequest = { showExclusionsDialog = false },
-            title = { Text("Folder Exclusion & Inclusion") },
+            containerColor = TideColors.surfaceElevated,
+            title = { Text("Exclusion & Inclusion", color = TideColors.textPrimary) },
             text = {
-                Column {
+                Column(
+                    Modifier
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Text(
                         "Excluded Folders:",
                         style = MaterialTheme.typography.titleSmall,
                         color = TideColors.textPrimary,
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
                     if (excludedFolders.isEmpty()) {
                         Text(
@@ -212,31 +259,65 @@ fun FoldersScreen(
                             color = TideColors.textSecondary
                         )
                     } else {
-                        excludedFolders.forEach { path ->
+                        excludedFolders.sorted().forEach { path ->
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = path.substringAfterLast('/'),
+                                    text = path.substringAfterLast('/').ifBlank { path },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TideColors.textPrimary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = {
-                                    viewModel.removeExclusion(path)
-                                    showExclusionsDialog = false
-                                }) {
+                                TextButton(onClick = { viewModel.removeFolderExclusion(path) }) {
                                     Text("Include Back", color = TideColors.accent)
                                 }
                             }
                         }
                     }
-                    
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.1f)
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = TideColors.outline,
+                    )
+
+                    Text(
+                        "Excluded Songs:",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TideColors.textPrimary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    if (excludedSongs.isEmpty()) {
+                        Text(
+                            "No individual songs excluded.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TideColors.textSecondary
+                        )
+                    } else {
+                        excludedSongs.sorted().forEach { entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = entry.substringAfterLast('/'),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TideColors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.removeSongExclusion(entry) }) {
+                                    Text("Include Back", color = TideColors.accent)
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = TideColors.outline,
                     )
 
                     Text(
@@ -260,12 +341,12 @@ fun FoldersScreen(
                     }
                     showExclusionsDialog = false
                 }) {
-                    Text("Save & Rescan", color = TideColors.accent)
+                    Text("Done", color = TideColors.accent)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showExclusionsDialog = false }) {
-                    Text("Close")
+                    Text("Close", color = TideColors.textSecondary)
                 }
             }
         )
@@ -277,14 +358,31 @@ fun FoldersScreen(
 fun FolderRow(
     folder: Folder,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    multiSelect: MultiSelectState? = null,
 ) {
+    val isSelected = multiSelect?.isSelected(folder.id) ?: false
+    val bgColor = if (isSelected) TideColors.accent.copy(alpha = 0.15f) else Color.Transparent
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(bgColor)
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = { onLongClick?.invoke() }
+                onClick = {
+                    if (multiSelect != null && multiSelect.active) {
+                        multiSelect.toggle(folder.id)
+                    } else {
+                        onClick()
+                    }
+                },
+                onLongClick = {
+                    if (multiSelect != null) {
+                        multiSelect.toggle(folder.id)
+                    } else {
+                        onLongClick?.invoke()
+                    }
+                }
             )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -294,6 +392,17 @@ fun FolderRow(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (multiSelect != null && multiSelect.active) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { multiSelect.toggle(folder.id) },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = TideColors.accent,
+                        uncheckedColor = TideColors.textSecondary,
+                    ),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             Icon(
                 imageVector = Icons.Rounded.Folder,
                 contentDescription = null,

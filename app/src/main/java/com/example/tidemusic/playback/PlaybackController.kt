@@ -44,8 +44,26 @@ class PlaybackController constructor(
     private var shuffleAllJob: kotlinx.coroutines.Job? = null
     private var pendingQueueAction: (() -> Unit)? = null
     private var consecutiveErrorCount = 0
+    private val failedSongIdsInSession = HashSet<Long>()
     private var lastSavedQueueKey: String? = null
+    private var lastSavedQueueIdsHash: Int = 0
+    @Volatile var needsRelaunchQueueRefresh: Boolean = false
+        private set
+    @Volatile var taskRemovedByUser: Boolean = false
+        internal set
+    private var isReplenishingDeck = false
     private var player: Player? = null
+
+    fun markAppUiLaunched() {
+        taskRemovedByUser = false
+        if (player?.isPlaying != true) {
+            needsRelaunchQueueRefresh = true
+        }
+    }
+
+    fun markRestoredFreshQueueForLaunch() {
+        needsRelaunchQueueRefresh = false
+    }
 
     private fun recordRecentPlayed(id: Long) {
         synchronized(recentPlayedSongIds) {
@@ -76,19 +94,63 @@ class PlaybackController constructor(
     fun applyHardwareEntropyShuffle(
         p: Player,
         fixedFirstIndex: Int? = null,
-        avoidFirstIndex: Int? = null
+        avoidFirstIndex: Int? = null,
+        sequentialTraversal: Boolean = false,
     ): androidx.media3.exoplayer.source.ShuffleOrder {
         val exo = p as? androidx.media3.exoplayer.ExoPlayer
         val count = p.mediaItemCount
         val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
-        val order = HardwareEntropyShuffle.createShuffleOrder(
-            count = count,
-            fixedFirstIndex = fixedFirstIndex,
-            avoidFirstIndex = avoidFirstIndex,
-            seed = seed
-        )
+        val order = if (sequentialTraversal && count > 0) {
+            val seq = IntArray(count) { it }
+            androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(seq, seed)
+        } else {
+            HardwareEntropyShuffle.createShuffleOrder(
+                count = count,
+                fixedFirstIndex = fixedFirstIndex,
+                avoidFirstIndex = avoidFirstIndex,
+                seed = seed
+            )
+        }
         exo?.setShuffleOrder(order)
         return order
+    }
+
+    /**
+     * Builds a physically hardware-shuffled song order with [frontSong] placed first at index 0.
+     * Avoids starting the remainder with [recentTailIds] when possible and excludes known-bad IDs
+     * unless no working alternatives exist.
+     */
+    fun buildShuffledQueueAroundSong(
+        candidates: List<Song>,
+        frontSong: Song?,
+    ): List<Song> {
+        if (candidates.isEmpty()) return emptyList()
+        val playable = candidates.filter { it.id !in failedSongIdsInSession }
+            .ifEmpty { candidates }
+        val chosenFront = frontSong?.takeIf { f -> playable.any { it.id == f.id } } ?: run {
+            val recentSnapshot = synchronized(recentPlayedSongIds) { recentPlayedSongIds.toSet() }
+            val fresh = playable.filter { it.id !in recentSnapshot }.ifEmpty { playable }
+            val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
+            fresh[java.util.Random(seed).nextInt(fresh.size)]
+        }
+        val others = playable.filter { it.id != chosenFront.id }
+        if (others.isEmpty()) return listOf(chosenFront)
+
+        val recentTail = synchronized(recentPlayedSongIds) { recentPlayedSongIds.takeLast(minOf(3, others.size - 1)).toSet() }
+        val avoidIdx = others.indexOfFirst { it.id in recentTail }.takeIf { it >= 0 }
+        val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
+        val perm = HardwareEntropyShuffle.buildPermutation(
+            count = others.size,
+            fixedFirstIndex = null,
+            avoidFirstIndex = avoidIdx,
+            seed = seed,
+        )
+        val result = ArrayList<Song>(others.size + 1)
+        result.add(chosenFront)
+        for (idx in perm) {
+            result.add(others[idx])
+        }
+        return result
     }
 
     val audioSessionId: Int
@@ -351,46 +413,32 @@ class PlaybackController constructor(
             }
             _shuffleModeState.value = effectiveMode
             _isShuffleEnabledState.value = shouldShuffle
+            needsRelaunchQueueRefresh = false
 
             p.shuffleModeEnabled = shouldShuffle
-            p.setMediaItems(mediaItems, safeIndex, 0L)
-            if (shouldShuffle && mediaItems.size > 1) {
-                applyHardwareEntropyShuffle(p, fixedFirstIndex = safeIndex)
-            }
-            p.prepare()
-            p.playWhenReady = true
-            savePlaybackState(immediateSongId = targetSong?.id)
-
-            // If Shuffle ALL is active ("Shuffle all songs in library"), keep UI & backend in sync:
-            // start playing the tapped song immediately with zero audio cut and expand the rest of
-            // the shuffled deck with all library songs.
             if (effectiveMode == ShuffleMode.ALL && targetSong != null) {
+                // Start tapped song immediately; expand rest of library asynchronously without cut.
+                p.setMediaItems(listOf(mediaItemFor(targetSong)), 0, 0L)
+                p.prepare()
+                p.playWhenReady = true
+                savePlaybackState(immediateSongId = targetSong.id)
+
                 val chosenSongId = targetSong.id
                 shuffleAllJob = scope.launch {
                     try {
                         val allSongs = repository.observeAllSongs().first()
-                        if (allSongs.size > 1 && _shuffleModeState.value == ShuffleMode.ALL) {
-                            val activeId = p.currentMediaItem?.mediaId?.toLongOrNull()
-                            if (activeId == chosenSongId) {
-                                if (p.mediaItemCount == allSongs.size) {
-                                    p.shuffleModeEnabled = true
-                                    savePlaybackState(immediateSongId = chosenSongId)
-                                } else {
-                                    val curIdx = p.currentMediaItemIndex.coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
-                                    if (p.mediaItemCount > curIdx + 1) {
-                                        p.removeMediaItems(curIdx + 1, p.mediaItemCount)
-                                    }
-                                    if (curIdx > 0) {
-                                        p.removeMediaItems(0, curIdx)
-                                    }
-                                    val otherSongs = allSongs.filter { it.id != chosenSongId }
-                                    if (otherSongs.isNotEmpty()) {
-                                        p.addMediaItems(otherSongs.map(::mediaItemFor))
-                                        applyHardwareEntropyShuffle(p, fixedFirstIndex = 0)
-                                    }
-                                    p.shuffleModeEnabled = true
-                                    savePlaybackState(immediateSongId = chosenSongId)
-                                }
+                        val activeId = p.currentMediaItem?.mediaId?.toLongOrNull()
+                        if (_shuffleModeState.value == ShuffleMode.ALL && activeId == chosenSongId) {
+                            val deck = buildShuffledQueueAroundSong(allSongs, targetSong)
+                            if (deck.size > 1) {
+                                val tailItems = deck.drop(1).map(::mediaItemFor)
+                                val curIdx = p.currentMediaItemIndex.coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
+                                if (p.mediaItemCount > curIdx + 1) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
+                                if (curIdx > 0) p.removeMediaItems(0, curIdx)
+                                p.addMediaItems(tailItems)
+                                applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+                                p.shuffleModeEnabled = true
+                                savePlaybackState(immediateSongId = chosenSongId)
                             }
                         }
                     } catch (e: Exception) {
@@ -399,6 +447,14 @@ class PlaybackController constructor(
                         }
                     }
                 }
+            } else {
+                p.setMediaItems(mediaItems, safeIndex, 0L)
+                if (shouldShuffle && mediaItems.size > 1) {
+                    applyHardwareEntropyShuffle(p, fixedFirstIndex = safeIndex)
+                }
+                p.prepare()
+                p.playWhenReady = true
+                savePlaybackState(immediateSongId = targetSong?.id)
             }
         } catch (e: Exception) {
             Log.e("PlaybackController", "Error setting queue", e)
@@ -406,9 +462,8 @@ class PlaybackController constructor(
     }
 
     /**
-     * Shuffles all [songs] using hardware-entropy sampling (battery, voltage, temperature, clocks, memory).
-     * If [startingSongId] is provided, that song begins playback first; otherwise, a random starting track
-     * is chosen from unplayed songs (preventing the "always starts at track 1" issue).
+     * Shuffles all songs across the entire library using hardware-entropy sampling.
+     * Builds a fresh shuffled queue and marks infinite library replenishment active.
      */
     fun shuffleAll(songs: List<Song>, startingSongId: Long? = null) {
         ensureServiceStarted()
@@ -420,36 +475,18 @@ class PlaybackController constructor(
         shuffleAllJob?.cancel()
         shuffleAllJob = null
         consecutiveErrorCount = 0
+        needsRelaunchQueueRefresh = false
         try {
             if (songs.isEmpty()) {
                 p.clearMediaItems()
                 savePlaybackState()
                 return
             }
-            val mediaItems = songs.map(::mediaItemFor)
-            val count = mediaItems.size
+            val startSong = startingSongId?.let { id -> songs.firstOrNull { it.id == id } }
+            val deck = buildShuffledQueueAroundSong(songs, startSong)
+            val mediaItems = deck.map(::mediaItemFor)
+            val targetSong = deck.firstOrNull()
 
-            val chosenIndex: Int
-            if (startingSongId != null) {
-                val idx = songs.indexOfFirst { it.id == startingSongId }
-                chosenIndex = if (idx >= 0) idx else 0
-            } else if (count > 1) {
-                // Pick a random starting song from songs not played recently
-                val recentSnapshot = synchronized(recentPlayedSongIds) { recentPlayedSongIds.toSet() }
-                val freshIndices = songs.indices.filter { !recentSnapshot.contains(songs[it].id) }
-                val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
-                val rng = java.util.Random(seed)
-                chosenIndex = if (freshIndices.isNotEmpty()) {
-                    freshIndices[rng.nextInt(freshIndices.size)]
-                } else {
-                    rng.nextInt(count)
-                }
-            } else {
-                chosenIndex = 0
-            }
-
-            // Pre-decode artwork bitmap for chosen song
-            val targetSong = songs.getOrNull(chosenIndex)
             if (targetSong != null) {
                 ioScope.launch {
                     SongArtworkCache.getOrDecode(
@@ -461,20 +498,62 @@ class PlaybackController constructor(
                 }
             }
 
-            p.setMediaItems(mediaItems, chosenIndex, 0L)
+            p.setMediaItems(mediaItems, 0, 0L)
             p.shuffleModeEnabled = true
             _isShuffleEnabledState.value = true
             _shuffleModeState.value = ShuffleMode.ALL
-
-            if (count > 1) {
-                applyHardwareEntropyShuffle(p, fixedFirstIndex = chosenIndex)
+            if (mediaItems.size > 1) {
+                applyHardwareEntropyShuffle(p, sequentialTraversal = true)
             }
-
             p.prepare()
             p.playWhenReady = true
             savePlaybackState(immediateSongId = targetSong?.id)
         } catch (e: Exception) {
             Log.e("PlaybackController", "Error in shuffleAll", e)
+        }
+    }
+
+    /**
+     * Shuffles a bounded list (album / artist / specific playlist) in [ShuffleMode.QUEUE].
+     */
+    fun shuffleQueue(songs: List<Song>) {
+        ensureServiceStarted()
+        val p = player
+        if (p == null) {
+            pendingQueueAction = { shuffleQueue(songs) }
+            return
+        }
+        shuffleAllJob?.cancel()
+        shuffleAllJob = null
+        consecutiveErrorCount = 0
+        needsRelaunchQueueRefresh = false
+        try {
+            if (songs.isEmpty()) {
+                p.clearMediaItems()
+                savePlaybackState()
+                return
+            }
+            val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
+            val chosenIndex = if (songs.size > 1) java.util.Random(seed).nextInt(songs.size) else 0
+            val mediaItems = songs.map(::mediaItemFor)
+            val targetSong = songs[chosenIndex]
+
+            ioScope.launch {
+                SongArtworkCache.getOrDecode(context, targetSong.id, targetSong.filePath, targetSong.uri)
+            }
+
+            p.setMediaItems(mediaItems, chosenIndex, 0L)
+            p.shuffleModeEnabled = true
+            _isShuffleEnabledState.value = true
+            _shuffleModeState.value = ShuffleMode.QUEUE
+            if (mediaItems.size > 1) {
+                applyHardwareEntropyShuffle(p, fixedFirstIndex = chosenIndex)
+            }
+            p.prepare()
+            p.playWhenReady = true
+            savePlaybackState(immediateSongId = targetSong.id)
+        } catch (e: Exception) {
+            Log.e("PlaybackController", "Error in shuffleQueue", e)
         }
     }
 
@@ -490,6 +569,10 @@ class PlaybackController constructor(
             val base = if (currentIndex >= 0) currentIndex else p.currentMediaItemIndex.coerceAtLeast(0)
             val insertPos = (base + 1).coerceIn(0, count)
             p.addMediaItem(insertPos, mediaItemFor(song))
+            if (_shuffleModeState.value == ShuffleMode.ALL) {
+                // Keep ShuffleOrder aligned with physical list order so Play Next actually plays next!
+                applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+            }
             savePlaybackState()
         } catch (e: Exception) {
             Log.e("PlaybackController", "Error adding playNext", e)
@@ -546,7 +629,7 @@ class PlaybackController constructor(
         handlePlayPause(p)
     }
 
-    private fun handlePlayPause(p: Player) {
+    fun handlePlayPause(p: Player) {
         try {
             if (p.isPlaying) {
                 p.pause()
@@ -580,10 +663,120 @@ class PlaybackController constructor(
                     p.prepare()
                 }
                 p.play()
+                maybeRefreshQueueAfterRelaunch(p)
             }
             savePlaybackState()
         } catch (e: Exception) {
             Log.e("PlaybackController", "Error toggling play/pause", e)
+        }
+    }
+
+    /**
+     * When the user closes and reopens the app and hits Play from paused state,
+     * keep the current song playing seamlessly at its position while replacing
+     * the remaining queue with a freshly hardware-shuffled queue.
+     */
+    fun maybeRefreshQueueAfterRelaunch(p: Player) {
+        if (!needsRelaunchQueueRefresh) return
+        needsRelaunchQueueRefresh = false
+        val mode = _shuffleModeState.value
+        if (mode == ShuffleMode.OFF || p.mediaItemCount == 0) return
+
+        val currentId = p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        shuffleAllJob?.cancel()
+        shuffleAllJob = scope.launch {
+            try {
+                if (mode == ShuffleMode.ALL) {
+                    val allSongs = repository.observeAllSongs().first()
+                    if (allSongs.size > 1 && p.currentMediaItem?.mediaId?.toLongOrNull() == currentId) {
+                        val curSong = allSongs.firstOrNull { it.id == currentId }
+                        val deck = buildShuffledQueueAroundSong(allSongs, curSong)
+                        val curIdx = p.currentMediaItemIndex.coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
+                        if (p.mediaItemCount > curIdx + 1) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
+                        if (curIdx > 0) p.removeMediaItems(0, curIdx)
+                        val tail = deck.filter { it.id != currentId }.map(::mediaItemFor)
+                        if (tail.isNotEmpty()) {
+                            p.addMediaItems(tail)
+                            applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+                        }
+                        p.shuffleModeEnabled = true
+                        savePlaybackState(immediateSongId = currentId)
+                    }
+                } else if (mode == ShuffleMode.QUEUE && p.mediaItemCount > 2) {
+                    val existingIds = (0 until p.mediaItemCount).mapNotNull { i -> p.getMediaItemAt(i).mediaId.toLongOrNull() }
+                    val songsMap = repository.getSongsByIds(existingIds).associateBy { it.id }
+                    val curSong = songsMap[currentId]
+                    val queueList = existingIds.mapNotNull { songsMap[it] }
+                    if (queueList.size > 1 && p.currentMediaItem?.mediaId?.toLongOrNull() == currentId) {
+                        val deck = buildShuffledQueueAroundSong(queueList, curSong)
+                        val curIdx = p.currentMediaItemIndex.coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
+                        if (p.mediaItemCount > curIdx + 1) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
+                        if (curIdx > 0) p.removeMediaItems(0, curIdx)
+                        val tail = deck.filter { it.id != currentId }.map(::mediaItemFor)
+                        if (tail.isNotEmpty()) {
+                            p.addMediaItems(tail)
+                            applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+                        }
+                        p.shuffleModeEnabled = true
+                        savePlaybackState(immediateSongId = currentId)
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Log.e("PlaybackController", "Error refreshing queue on relaunch", e)
+                }
+            }
+        }
+    }
+
+    /**
+     * Replenishes the Shuffle ALL queue before hitting the end so playback
+     * continues across fresh full-library cycles virtually forever with zero gap.
+     */
+    private fun replenishInfiniteShuffleIfNeeded(p: Player) {
+        if (_shuffleModeState.value != ShuffleMode.ALL || isReplenishingDeck) return
+        val count = p.mediaItemCount
+        if (count <= 0) return
+        val curIdx = p.currentMediaItemIndex
+        val atEndOfDeck = !p.hasNextMediaItem() || curIdx >= count - 1
+        if (!atEndOfDeck) return
+
+        val activeId = p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        isReplenishingDeck = true
+        scope.launch {
+            try {
+                val allSongs = repository.observeAllSongs().first()
+                val curPlayer = player ?: return@launch
+                if (_shuffleModeState.value != ShuffleMode.ALL) return@launch
+                if (curPlayer.currentMediaItem?.mediaId?.toLongOrNull() != activeId) return@launch
+
+                if (allSongs.size > 1) {
+                    val curSong = allSongs.firstOrNull { it.id == activeId }
+                    val deck = buildShuffledQueueAroundSong(allSongs, curSong)
+                    val tailItems = deck.filter { it.id != activeId }.map(::mediaItemFor)
+                    if (tailItems.isNotEmpty()) {
+                        val cIdx = curPlayer.currentMediaItemIndex.coerceIn(0, (curPlayer.mediaItemCount - 1).coerceAtLeast(0))
+                        // Retain up to 3 previous items so Previous skip still works cleanly across cycles
+                        val keepStart = (cIdx - 3).coerceAtLeast(0)
+                        if (curPlayer.mediaItemCount > cIdx + 1) {
+                            curPlayer.removeMediaItems(cIdx + 1, curPlayer.mediaItemCount)
+                        }
+                        if (keepStart > 0) {
+                            curPlayer.removeMediaItems(0, keepStart)
+                        }
+                        curPlayer.addMediaItems(tailItems)
+                        applyHardwareEntropyShuffle(curPlayer, sequentialTraversal = true)
+                        curPlayer.shuffleModeEnabled = true
+                        savePlaybackState(immediateSongId = activeId)
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Log.e("PlaybackController", "Error replenishing infinite shuffle deck", e)
+                }
+            } finally {
+                isReplenishingDeck = false
+            }
         }
     }
 
@@ -747,6 +940,7 @@ class PlaybackController constructor(
                     p.shuffleModeEnabled = true
                     _shuffleModeState.value = ShuffleMode.ALL
                     _isShuffleEnabledState.value = true
+                    needsRelaunchQueueRefresh = false
                     shuffleAllJob = scope.launch {
                         try {
                             val allSongs = repository.observeAllSongs().first()
@@ -754,39 +948,33 @@ class PlaybackController constructor(
                                 val currentId = p.currentMediaItem?.mediaId?.toLongOrNull()
                                 val count = p.mediaItemCount
                                 if (count > 0 && currentId != null) {
-                                    // A song is currently playing or loaded.
-                                    // Do NOT call setMediaItems/prepare, which causes an audio blip/cut-off!
+                                    // Keep current item playing smoothly at index 0, replace rest with fresh shuffled library
+                                    val curSong = allSongs.firstOrNull { it.id == currentId }
+                                    val deck = buildShuffledQueueAroundSong(allSongs, curSong)
                                     val curIdx = p.currentMediaItemIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
-                                    if (count == allSongs.size) {
-                                        // Queue already contains all songs: apply hardware shuffle without reloading
-                                        applyHardwareEntropyShuffle(p, fixedFirstIndex = curIdx)
-                                    } else {
-                                        // Keep current item playing smoothly at index 0, append other songs
-                                        if (p.mediaItemCount > curIdx + 1) {
-                                            p.removeMediaItems(curIdx + 1, p.mediaItemCount)
-                                        }
-                                        if (curIdx > 0) {
-                                            p.removeMediaItems(0, curIdx)
-                                        }
-                                        val otherSongs = allSongs.filter { it.id != currentId }
-                                        p.addMediaItems(otherSongs.map(::mediaItemFor))
-                                        applyHardwareEntropyShuffle(p, fixedFirstIndex = 0)
+                                    if (p.mediaItemCount > curIdx + 1) {
+                                        p.removeMediaItems(curIdx + 1, p.mediaItemCount)
                                     }
+                                    if (curIdx > 0) {
+                                        p.removeMediaItems(0, curIdx)
+                                    }
+                                    val otherSongs = deck.filter { it.id != currentId }
+                                    p.addMediaItems(otherSongs.map(::mediaItemFor))
+                                    applyHardwareEntropyShuffle(p, sequentialTraversal = true)
                                     p.shuffleModeEnabled = true
-                                    savePlaybackState()
+                                    savePlaybackState(immediateSongId = currentId)
                                 } else {
                                     // Player is empty / idle
-                                    val seed = HardwareEntropyShuffle.sampleHardwareSeed(context)
-                                    val chosenIndex = java.util.Random(seed).nextInt(allSongs.size)
-                                    val mediaItems = allSongs.map(::mediaItemFor)
-                                    p.setMediaItems(mediaItems, chosenIndex, 0L)
+                                    val deck = buildShuffledQueueAroundSong(allSongs, null)
+                                    val mediaItems = deck.map(::mediaItemFor)
+                                    p.setMediaItems(mediaItems, 0, 0L)
                                     p.shuffleModeEnabled = true
                                     if (mediaItems.size > 1) {
-                                        applyHardwareEntropyShuffle(p, fixedFirstIndex = chosenIndex)
+                                        applyHardwareEntropyShuffle(p, sequentialTraversal = true)
                                     }
                                     p.prepare()
                                     p.play()
-                                    savePlaybackState()
+                                    savePlaybackState(immediateSongId = deck.firstOrNull()?.id)
                                 }
                             }
                         } catch (e: Exception) {
@@ -917,30 +1105,39 @@ class PlaybackController constructor(
             val count = p.mediaItemCount
             val currentIndex = p.currentMediaItemIndex.coerceAtLeast(0)
             val currentPos = p.currentPosition.coerceAtLeast(0L)
-            val ids = ArrayList<Long>(count)
-            for (i in 0 until count) {
-                val id = p.getMediaItemAt(i).mediaId.toLongOrNull()
-                if (id != null) ids.add(id)
-            }
             val currentSongId = immediateSongId
                 ?: p.currentMediaItem?.mediaId?.toLongOrNull()
-                ?: (if (currentIndex in 0 until ids.size) ids[currentIndex] else null)
                 ?: -1L
 
-            if (ids.isEmpty() && currentSongId == -1L) return
+            if (count == 0 && currentSongId == -1L) return
 
             val shuffleEnabled = p.shuffleModeEnabled
             val shuffleInt = _shuffleModeState.value.value
             val repeatInt = p.repeatMode
-            val queueKey = if (ids.isEmpty()) null else "${ids.size}_${ids.first()}_${ids.last()}_${ids.hashCode()}"
-            val needWriteQueue = queueKey != null && queueKey != lastSavedQueueKey
+
+            // Compute fast structural hash over mediaIds without allocating joinToString unless changed
+            var quickHash = count * 31
+            if (count > 0) {
+                quickHash = quickHash * 31 + (p.getMediaItemAt(0).mediaId.hashCode())
+                quickHash = quickHash * 31 + (p.getMediaItemAt(count - 1).mediaId.hashCode())
+                if (count > 2) quickHash = quickHash * 31 + (p.getMediaItemAt(count / 2).mediaId.hashCode())
+            }
+            val needWriteQueue = count > 0 && quickHash != lastSavedQueueIdsHash
+            val idsToPersist: List<Long>? = if (needWriteQueue) {
+                ArrayList<Long>(count).also { ids ->
+                    for (i in 0 until count) {
+                        val id = p.getMediaItemAt(i).mediaId.toLongOrNull()
+                        if (id != null) ids.add(id)
+                    }
+                }
+            } else null
 
             fun writePrefs() {
                 val prefs = context.getSharedPreferences("playback_state", Context.MODE_PRIVATE)
                 val editor = prefs.edit()
-                if (needWriteQueue) {
-                    editor.putString("queue_ids", ids.joinToString(","))
-                    lastSavedQueueKey = queueKey
+                if (idsToPersist != null && idsToPersist.isNotEmpty()) {
+                    editor.putString("queue_ids", idsToPersist.joinToString(","))
+                    lastSavedQueueIdsHash = quickHash
                 }
                 if (currentSongId != -1L) {
                     editor.putLong("current_song_id", currentSongId)
@@ -990,6 +1187,9 @@ class PlaybackController constructor(
                     } catch (_: Exception) {}
                 }
             }
+            if (p != null) {
+                replenishInfiniteShuffleIfNeeded(p)
+            }
             savePlaybackState()
         }
 
@@ -1018,8 +1218,9 @@ class PlaybackController constructor(
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             Log.e("PlaybackController", "Player error encountered: ${error.errorCodeName} (${error.errorCode})", error)
             val p = player ?: return
+            p.currentMediaItem?.mediaId?.toLongOrNull()?.let { failedSongIdsInSession.add(it) }
             consecutiveErrorCount++
-            val maxAttempts = p.mediaItemCount.coerceIn(1, 5)
+            val maxAttempts = p.mediaItemCount.coerceIn(1, 25)
             if (consecutiveErrorCount > maxAttempts) {
                 Log.w("PlaybackController", "Stopping auto-skip after $consecutiveErrorCount consecutive errors")
                 p.pause()
@@ -1027,9 +1228,17 @@ class PlaybackController constructor(
             }
             scope.launch {
                 try {
+                    delay(150L)
                     if (p.mediaItemCount > 1) {
                         if (p.hasNextMediaItem()) {
                             p.seekToNextMediaItem()
+                        } else if (_shuffleModeState.value == ShuffleMode.ALL) {
+                            val allSongs = repository.observeAllSongs().first()
+                            val deck = buildShuffledQueueAroundSong(allSongs, null)
+                            if (deck.isNotEmpty()) {
+                                p.setMediaItems(deck.map(::mediaItemFor), 0, 0L)
+                                applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+                            }
                         } else if (p.shuffleModeEnabled || _shuffleModeState.value != ShuffleMode.OFF) {
                             val curIdx = p.currentMediaItemIndex
                             val newOrder = applyHardwareEntropyShuffle(p, fixedFirstIndex = null, avoidFirstIndex = curIdx)
@@ -1065,8 +1274,27 @@ class PlaybackController constructor(
                             } catch (_: Exception) {}
                         }
                     }
-                    if (p.shuffleModeEnabled || _shuffleModeState.value != ShuffleMode.OFF) {
-                        // Reached end of current shuffle deck. Reshuffle continuously with fresh hardware entropy!
+                    if (_shuffleModeState.value == ShuffleMode.ALL) {
+                        // Start a fresh full-library hardware-entropy cycle so Shuffle ALL never stops!
+                        scope.launch {
+                            try {
+                                val allSongs = repository.observeAllSongs().first()
+                                val deck = buildShuffledQueueAroundSong(allSongs, null)
+                                if (deck.isNotEmpty()) {
+                                    p.setMediaItems(deck.map(::mediaItemFor), 0, 0L)
+                                    p.shuffleModeEnabled = true
+                                    if (deck.size > 1) {
+                                        applyHardwareEntropyShuffle(p, sequentialTraversal = true)
+                                    }
+                                    p.prepare()
+                                    p.play()
+                                    savePlaybackState(immediateSongId = deck.first().id)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        return
+                    } else if (p.shuffleModeEnabled || _shuffleModeState.value != ShuffleMode.OFF) {
+                        // Reached end of current queue shuffle deck. Reshuffle continuously with fresh hardware entropy!
                         val curIdx = p.currentMediaItemIndex
                         val newOrder = applyHardwareEntropyShuffle(p, fixedFirstIndex = null, avoidFirstIndex = curIdx)
                         val targetIndex = if (newOrder.firstIndex >= 0) newOrder.firstIndex else 0

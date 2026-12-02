@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -85,6 +86,7 @@ fun SongOverflowMenu(
     var showInfoSheet by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showDeleteLyricsConfirmDialog by remember { mutableStateOf(false) }
 
     if (showTagDialog) {
         com.example.tidemusic.ui.player.TagEditorDialog(
@@ -128,6 +130,7 @@ fun SongOverflowMenu(
         val playlists by ServiceLocator.repository.observePlaylists().collectAsState(initial = emptyList())
         com.example.tidemusic.ui.player.AddToPlaylistDialog(
             song = song,
+            headerTitle = null,
             playlists = playlists.filterNot { it.isBuiltIn },
             onDismiss = { showPlaylistDialog = false },
             onAdd = { selectedIds ->
@@ -137,14 +140,33 @@ fun SongOverflowMenu(
                     toast(context, "Added to playlist(s)")
                 }
             },
-            onCreateNew = { name ->
+            onCreateNew = { name, existingSelected ->
                 scope.launch {
+                    existingSelected.forEach { id -> ServiceLocator.repository.addSongsToPlaylist(id, listOf(song.id)) }
                     val newId = ServiceLocator.repository.createUserPlaylist(name)
                     ServiceLocator.repository.addSongsToPlaylist(newId, listOf(song.id))
                     showPlaylistDialog = false
-                    toast(context, "Playlist created")
+                    toast(context, "Playlist created & song added")
                 }
             },
+        )
+    }
+
+    if (showDeleteLyricsConfirmDialog) {
+        com.example.tidemusic.ui.player.DeleteLyricsConfirmDialog(
+            songTitle = song.title.ifBlank { "this song" },
+            onConfirm = {
+                showDeleteLyricsConfirmDialog = false
+                scope.launch {
+                    val res = com.example.tidemusic.util.LyricsHelper.deleteAllLyrics(context, song)
+                    when (res) {
+                        is com.example.tidemusic.util.DeleteLyricsResult.Deleted -> toast(context, "Lyrics deleted")
+                        com.example.tidemusic.util.DeleteLyricsResult.NoneFound -> toast(context, "No embedded or attached lyrics found")
+                        com.example.tidemusic.util.DeleteLyricsResult.PermissionDenied -> toast(context, "Could not edit audio file — grant All-Files Access in Folders")
+                    }
+                }
+            },
+            onDismiss = { showDeleteLyricsConfirmDialog = false },
         )
     }
 
@@ -189,27 +211,16 @@ fun SongOverflowMenu(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch(Dispatchers.IO) {
+            scope.launch {
                 try {
-                    val lrcText = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                    if (!lrcText.isNullOrBlank()) {
-                        val audioFile = File(song.filePath)
-                        val targetLrc = if (audioFile.exists() && audioFile.parentFile != null && audioFile.parentFile.canWrite()) {
-                            File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
-                        } else {
-                            val tideDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "TideMusic")
-                            if (!tideDir.exists()) tideDir.mkdirs()
-                            File(tideDir, "${song.title.ifBlank { "song" }}.lrc")
-                        }
-                        targetLrc.writeText(lrcText)
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Lyrics attached successfully!", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    val ok = com.example.tidemusic.util.LyricsHelper.attachLrcFromUri(context, song, uri)
+                    Toast.makeText(
+                        context,
+                        if (ok) "Lyrics attached successfully!" else "Could not read lyrics file",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Failed to attach lyrics: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
+                    Toast.makeText(context, "Failed to attach lyrics: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -322,6 +333,12 @@ fun SongOverflowMenu(
         CenteredMenuItem(Icons.Rounded.Description, "Attach Lyrics (.lrc)") {
             onDismiss()
             lrcPickerLauncher.launch(arrayOf("*/*", "text/*", "application/octet-stream"))
+        }
+
+        // 6b. Delete embedded / attached lyrics
+        CenteredMenuItem(Icons.Rounded.DeleteOutline, "Delete Lyrics") {
+            onDismiss()
+            showDeleteLyricsConfirmDialog = true
         }
 
         // 7. Edit Tags

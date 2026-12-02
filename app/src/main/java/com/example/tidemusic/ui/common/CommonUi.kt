@@ -67,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +101,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import coil3.compose.AsyncImage
 import com.example.tidemusic.R
+import com.example.tidemusic.data.UiStyle
 import com.example.tidemusic.di.ServiceLocator
 import com.example.tidemusic.domain.Song
 import com.example.tidemusic.theme.TideColors
@@ -105,6 +110,26 @@ import com.example.tidemusic.util.PlaceholderArt
 import com.example.tidemusic.util.formatDuration
 import com.example.tidemusic.util.orUnknown
 import com.example.tidemusic.util.orEmptyIfUnknown
+
+/**
+ * Tracks whether the host Lifecycle is at least [Lifecycle.State.STARTED] (screen on & app in foreground).
+ * Used to suspend UI pollers, Choreographer animations, and gradient shimmers when backgrounded.
+ */
+@Composable
+fun rememberIsForeground(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isForeground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return isForeground
+}
 
 @Composable
 fun ThinTopBar(
@@ -163,8 +188,8 @@ fun TideScrubSlider(
     modifier: Modifier = Modifier,
     range: ClosedFloatingPointRange<Float> = 0f..1f,
     activeColor: Color = TideColors.accent,
-    inactiveColor: Color = Color.White.copy(alpha = 0.20f),
-    thumbColor: Color = Color.White,
+    inactiveColor: Color = TideColors.textPrimary.copy(alpha = 0.22f),
+    thumbColor: Color = TideColors.textPrimary,
     haloColor: Color = activeColor.copy(alpha = 0.30f),
     touchHeight: Dp = 26.dp,
     restTrackHeight: Dp = 3.dp,
@@ -298,9 +323,11 @@ fun PlayingEqualizerBars(
     barSpacing: Dp = 1.4.dp,
 ) {
     val totalWidth = (barWidth * barCount) + (barSpacing * (barCount - 1))
+    val isForeground = rememberIsForeground()
+    val animateBars = isPlaying && isForeground
 
-    val phase by produceState(initialValue = 0f, key1 = isPlaying) {
-        if (!isPlaying) {
+    val phase by produceState(initialValue = 0f, key1 = animateBars) {
+        if (!animateBars) {
             value = 0f
             return@produceState
         }
@@ -402,8 +429,9 @@ fun MiniPlayerBar(onClick: () -> Unit) {
         repeatMode = controller.repeatMode
     }
 
-    LaunchedEffect(controller, isPlaying) {
-        if (isPlaying) {
+    val isForeground = rememberIsForeground()
+    LaunchedEffect(controller, isPlaying, isForeground) {
+        if (isPlaying && isForeground) {
             while (true) {
                 position = controller.currentPosition.toFloat()
                 duration = controller.duration.coerceAtLeast(0L).toFloat()
@@ -425,8 +453,9 @@ fun MiniPlayerBar(onClick: () -> Unit) {
         }
     }
     var hasArtwork by remember(song?.id) { mutableStateOf(false) }
-    val glassEnabled by com.example.tidemusic.di.ServiceLocator.settingsManager.isGlassEffectsEnabled.collectAsState()
-    val isDarkMode by com.example.tidemusic.di.ServiceLocator.settingsManager.isDarkMode.collectAsState()
+    val glassEnabled by ServiceLocator.settingsManager.isGlassEffectsEnabled.collectAsState()
+    val paletteIsDark = TideColors.isDark
+    val activeStyle = TideColors.style
     val surfaceColor = TideColors.surface
     val hairlineColor = TideColors.textSecondary.copy(alpha = if (hasArtwork && glassEnabled) 0.16f else 0.12f)
 
@@ -467,29 +496,42 @@ fun MiniPlayerBar(onClick: () -> Unit) {
             )
         }
 
-        // Unified tint overlay: matching the artwork haze with a seamless dark/light gradient
+        // Unified tint overlay: blends artwork haze with active UiStyle palette
+        val gradStart = TideColors.gradientStart
+        val gradEnd = TideColors.gradientEnd
+        val bgColor = TideColors.background
+        val surfElevColor = TideColors.surfaceElevated
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    if (hasArtwork && glassEnabled) {
-                        if (isDarkMode) {
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFF141414).copy(alpha = 0.65f),
-                                    Color(0xFF0A0A0A).copy(alpha = 0.88f),
-                                )
+                    when {
+                        hasArtwork && glassEnabled && paletteIsDark -> Brush.verticalGradient(
+                            listOf(
+                                surfElevColor.copy(alpha = 0.65f),
+                                bgColor.copy(alpha = 0.88f),
                             )
-                        } else {
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFFFFFFFF).copy(alpha = 0.72f),
-                                    Color(0xFFF5F5F5).copy(alpha = 0.90f),
-                                )
+                        )
+                        hasArtwork && glassEnabled && !paletteIsDark -> Brush.verticalGradient(
+                            listOf(
+                                bgColor.copy(alpha = 0.72f),
+                                surfElevColor.copy(alpha = 0.90f),
                             )
-                        }
-                    } else {
-                        androidx.compose.ui.graphics.SolidColor(TideColors.surface)
+                        )
+                        activeStyle == UiStyle.MIDNIGHT_AURORA && gradStart != Color.Transparent -> Brush.horizontalGradient(
+                            listOf(
+                                surfaceColor,
+                                gradStart.copy(alpha = 0.14f),
+                                surfaceColor,
+                            )
+                        )
+                        activeStyle == UiStyle.WARM_VINYL && gradStart != Color.Transparent -> Brush.verticalGradient(
+                            listOf(
+                                gradStart.copy(alpha = 0.30f),
+                                surfaceColor,
+                            )
+                        )
+                        else -> androidx.compose.ui.graphics.SolidColor(surfaceColor)
                     }
                 ),
         )
@@ -697,7 +739,7 @@ fun ArtworkTile(song: Song, size: Dp, rounded: Dp = 6.dp) {
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(rounded))
-            .background(Color.Black, shape = RoundedCornerShape(rounded)),
+            .background(TideColors.surfaceElevated, shape = RoundedCornerShape(rounded)),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
@@ -766,49 +808,62 @@ fun PlayerArtwork(
     }
 }
 
-/** Black vinyl disc with subtle monochromatic white/grey rings; optional rotation while playing. */
+/** Black vinyl disc with subtle monochromatic white/grey rings (or warm golden rings in Warm Vinyl style); foreground-gated rotation. */
 @Composable
 fun VinylDiscPlaceholder(modifier: Modifier = Modifier, spinning: Boolean = false) {
-    val infinite = rememberInfiniteTransition(label = "vinyl")
-    val angle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "vinylSpin",
-    )
-    val rotation = if (spinning) angle else 0f
+    val isForeground = rememberIsForeground()
+    val shouldSpin = spinning && isForeground
+    val activeStyle = TideColors.style
+    val accent = TideColors.accent
+    val discBody = if (activeStyle == UiStyle.WARM_VINYL) Color(0xFF1E1410) else Color(0xFF141414)
+    val rimColor = if (activeStyle == UiStyle.WARM_VINYL) accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.22f)
+    val grooveColor = if (activeStyle == UiStyle.WARM_VINYL) accent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f)
+    val labelFill = if (activeStyle == UiStyle.WARM_VINYL) accent.copy(alpha = 0.28f) else Color(0xFF262626)
+    val labelBorder = if (activeStyle == UiStyle.WARM_VINYL) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.3f)
+
+    val angle = if (shouldSpin) {
+        val infinite = rememberInfiniteTransition(label = "vinyl")
+        val animatedAngle by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 8000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "vinylSpin",
+        )
+        animatedAngle
+    } else 0f
+
     androidx.compose.foundation.Canvas(
-        modifier = modifier.graphicsLayer { rotationZ = rotation },
+        modifier = modifier.graphicsLayer { rotationZ = angle },
     ) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val r = minOf(size.width, size.height) / 2f
-        // Disc body (charcoal black)
-        drawCircle(color = Color(0xFF141414), radius = r, center = Offset(cx, cy))
-        // Outer subtle white outline
+        // Disc body
+        drawCircle(color = discBody, radius = r, center = Offset(cx, cy))
+        // Outer subtle rim outline
         drawCircle(
-            color = Color.White.copy(alpha = 0.22f),
+            color = rimColor,
             radius = r,
             center = Offset(cx, cy),
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
         )
-        // Monochromatic groove rings
+        // Groove rings
         val rings = listOf(0.82f, 0.68f, 0.54f, 0.40f)
         for (f in rings) {
             drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
+                color = grooveColor,
                 radius = r * f,
                 center = Offset(cx, cy),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
             )
         }
-        // Label / spindle (dark grey-scaled)
-        drawCircle(color = Color(0xFF262626), radius = r * 0.22f, center = Offset(cx, cy))
+        // Label / spindle
+        drawCircle(color = labelFill, radius = r * 0.22f, center = Offset(cx, cy))
         drawCircle(
-            color = Color.White.copy(alpha = 0.3f),
+            color = labelBorder,
             radius = r * 0.22f,
             center = Offset(cx, cy),
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
@@ -1168,10 +1223,11 @@ fun SortDropdown(
  * Draws a thin, sleek vertical scrollbar indicator at the right edge of a scrollable container.
  * Only renders when the content is actually scrollable (maxValue > 0).
  */
+@Composable
 fun Modifier.verticalScrollbar(
     scrollState: ScrollState,
-    color: Color = Color.White.copy(alpha = 0.85f),
-    trackColor: Color = Color.White.copy(alpha = 0.12f),
+    color: Color = TideColors.textPrimary.copy(alpha = 0.65f),
+    trackColor: Color = TideColors.outline.copy(alpha = 0.45f),
     width: androidx.compose.ui.unit.Dp = 3.dp,
     paddingEnd: androidx.compose.ui.unit.Dp = 2.dp,
     paddingVertical: androidx.compose.ui.unit.Dp = 4.dp,
@@ -1209,10 +1265,11 @@ fun Modifier.verticalScrollbar(
  * Draws a thin, sleek vertical scrollbar indicator at the right edge of a LazyColumn.
  * Computes exact fractional scroll position continuously without jumping.
  */
+@Composable
 fun Modifier.verticalScrollbar(
     lazyListState: LazyListState,
-    color: Color = Color.White.copy(alpha = 0.85f),
-    trackColor: Color = Color.White.copy(alpha = 0.12f),
+    color: Color = TideColors.textPrimary.copy(alpha = 0.65f),
+    trackColor: Color = TideColors.outline.copy(alpha = 0.45f),
     width: androidx.compose.ui.unit.Dp = 3.dp,
     paddingEnd: androidx.compose.ui.unit.Dp = 2.dp,
     paddingVertical: androidx.compose.ui.unit.Dp = 4.dp,

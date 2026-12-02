@@ -130,7 +130,7 @@ private fun AlbumTile(album: Album, onClick: () -> Unit) {
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black),
+                .background(TideColors.surfaceElevated),
             contentAlignment = Alignment.Center,
         ) {
             if (artworkModel != null) {

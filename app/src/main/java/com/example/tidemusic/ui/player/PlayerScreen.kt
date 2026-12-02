@@ -39,10 +39,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import com.example.tidemusic.data.UiStyle
+import com.example.tidemusic.util.DeleteLyricsResult
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +77,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
@@ -345,9 +357,10 @@ fun PlayerScreen(
         }
     }
 
-    // Live position loop with A-B repeat support
-    LaunchedEffect(controller, isPlaying, abPointA, abPointB) {
-        if (controller != null && isPlaying) {
+    // Live position loop with A-B repeat support — automatically paused when backgrounded
+    val isForeground = com.example.tidemusic.ui.common.rememberIsForeground()
+    LaunchedEffect(controller, isPlaying, isForeground, abPointA, abPointB) {
+        if (controller != null && isPlaying && isForeground) {
             val pollMs = if (abPointA != null && abPointB != null) 250L else 500L
             while (true) {
                 val curr = controller.currentPosition
@@ -421,14 +434,20 @@ fun PlayerScreen(
         )
     }
     var hasArtwork by remember(s.id) { mutableStateOf(false) }
-    val isDarkMode by ServiceLocator.settingsManager.isDarkMode.collectAsState()
     val glassEnabled by ServiceLocator.settingsManager.isGlassEffectsEnabled.collectAsState()
+    val activeStyle = TideColors.style
+    val paletteIsDark = TideColors.isDark
+    val bgColor = TideColors.background
+    val gradStart = TideColors.gradientStart
+    val gradMid = TideColors.gradientMid
+    val gradEnd = TideColors.gradientEnd
+    var showDeleteLyricsConfirm by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
-            .background(TideColors.background)
+            .background(bgColor)
             .pointerInput(Unit) {
                 // Absorb any unhandled taps across the entire PlayerScreen surface so empty areas,
                 // title/artist labels, spacers, and margins never do anything or leak beneath.
@@ -454,19 +473,124 @@ fun PlayerScreen(
             )
         }
 
-        // 2. Tint overlay matching dark or light mode
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (hasArtwork && glassEnabled) {
-                        if (isDarkMode) androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.32f)
-                        else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f)
-                    } else {
-                        TideColors.background
+        // 2. Style-aware tint & atmospheric gradient backdrop
+        when (activeStyle) {
+            UiStyle.MIDNIGHT_AURORA -> {
+                val auroraPhase = if (isForeground) {
+                    val inf = rememberInfiniteTransition(label = "auroraPlayer")
+                    val p by inf.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 12000, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "auroraShift",
+                    )
+                    p
+                } else 0.5f
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        color = if (hasArtwork && glassEnabled) bgColor.copy(alpha = 0.54f) else bgColor
+                    )
+                    if (glassEnabled) {
+                        val w = size.width
+                        val h = size.height
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    gradStart.copy(alpha = 0.24f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(w * (0.25f + 0.5f * auroraPhase), h * 0.22f),
+                                radius = w * 0.85f,
+                            ),
+                            radius = w * 0.85f,
+                            center = Offset(w * (0.25f + 0.5f * auroraPhase), h * 0.22f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    gradEnd.copy(alpha = 0.22f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(w * (0.75f - 0.5f * auroraPhase), h * 0.58f),
+                                radius = w * 0.9f,
+                            ),
+                            radius = w * 0.9f,
+                            center = Offset(w * (0.75f - 0.5f * auroraPhase), h * 0.58f),
+                        )
                     }
-                ),
-        )
+                }
+            }
+            UiStyle.AIRY_LIGHT -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (hasArtwork && glassEnabled) {
+                                Brush.verticalGradient(
+                                    listOf(
+                                        gradStart.copy(alpha = 0.56f),
+                                        bgColor.copy(alpha = 0.68f),
+                                        gradEnd.copy(alpha = 0.64f),
+                                    )
+                                )
+                            } else if (gradStart != Color.Transparent) {
+                                Brush.verticalGradient(
+                                    listOf(
+                                        gradStart.copy(alpha = 0.55f),
+                                        bgColor,
+                                        gradEnd.copy(alpha = 0.45f),
+                                    )
+                                )
+                            } else {
+                                androidx.compose.ui.graphics.SolidColor(bgColor)
+                            }
+                        ),
+                )
+            }
+            UiStyle.WARM_VINYL -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (hasArtwork && glassEnabled) {
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        gradStart.copy(alpha = 0.42f),
+                                        bgColor.copy(alpha = 0.62f),
+                                    )
+                                )
+                            } else if (gradStart != Color.Transparent) {
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        gradStart.copy(alpha = 0.55f),
+                                        bgColor,
+                                    )
+                                )
+                            } else {
+                                androidx.compose.ui.graphics.SolidColor(bgColor)
+                            }
+                        ),
+                )
+            }
+            UiStyle.AMOLED_DARK -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (hasArtwork && glassEnabled) {
+                                if (paletteIsDark) Color.Black.copy(alpha = 0.32f)
+                                else Color.White.copy(alpha = 0.35f)
+                            } else {
+                                bgColor
+                            }
+                        ),
+                )
+            }
+        }
 
         Column(Modifier.fillMaxSize()) {
             // Minimal clean top bar (back button only)
@@ -519,6 +643,14 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth(0.85f)
                                     .heightIn(max = 280.dp)
+                                    .then(
+                                        when (activeStyle) {
+                                            UiStyle.AIRY_LIGHT -> Modifier.shadow(16.dp, RoundedCornerShape(16.dp), clip = false)
+                                            UiStyle.WARM_VINYL -> Modifier.border(1.dp, TideColors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                            UiStyle.MIDNIGHT_AURORA -> Modifier.border(1.dp, TideColors.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                                            UiStyle.AMOLED_DARK -> Modifier
+                                        }
+                                    )
                                     .pointerInput(s.id) {
                                         detectTapGestures(
                                             onDoubleTap = { showPhotoPreview = true },
@@ -556,7 +688,7 @@ fun PlayerScreen(
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                             label = "indicatorWidth"
                         )
-                        val color = if (isSelected) Color.White else Color.White.copy(alpha = 0.35f)
+                        val color = if (isSelected) TideColors.textPrimary else TideColors.textPrimary.copy(alpha = 0.35f)
 
                         Box(
                             modifier = Modifier
@@ -726,6 +858,7 @@ fun PlayerScreen(
                             onBookmarks = { showBookmarksDialog = true },
                             onAbRepeat = { showAbRepeatDialog = true },
                             onShowLyrics = { showLyricsDialog = true },
+                            onDeleteLyrics = { showDeleteLyricsConfirm = true },
                         )
                     }
                 }
@@ -814,15 +947,15 @@ fun PlayerScreen(
                                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
                             )
                             if (isDragging) {
-                                // Slightly highlighted translucent white halo around the main circle
+                                // Slightly highlighted translucent halo around the main circle
                                 drawCircle(
-                                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
+                                    color = trackActive.copy(alpha = 0.25f),
                                     radius = thumbRadius + 7.dp.toPx(),
                                     center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
                                 )
                             }
                             drawCircle(
-                                color = androidx.compose.ui.graphics.Color.White,
+                                color = trackActive,
                                 radius = thumbRadius,
                                 center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
                             )
@@ -1016,9 +1149,29 @@ fun PlayerScreen(
         )
     }
 
+    if (showDeleteLyricsConfirm) {
+        DeleteLyricsConfirmDialog(
+            songTitle = s.title.ifBlank { "this song" },
+            onConfirm = {
+                showDeleteLyricsConfirm = false
+                scope.launch {
+                    val res = LyricsHelper.deleteAllLyrics(context, s)
+                    val msg = when (res) {
+                        is DeleteLyricsResult.Deleted -> "Lyrics deleted"
+                        DeleteLyricsResult.NoneFound -> "No embedded or attached lyrics found"
+                        DeleteLyricsResult.PermissionDenied -> "Could not edit audio file — grant All-Files Access in Folders"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showDeleteLyricsConfirm = false },
+        )
+    }
+
     if (showPlaylistDialog) {
         AddToPlaylistDialog(
             song = s,
+            headerTitle = null,
             playlists = playlists.filterNot { it.isBuiltIn },
             onDismiss = { showPlaylistDialog = false },
             onAdd = { selectedIds ->
@@ -1026,10 +1179,11 @@ fun PlayerScreen(
                 showPlaylistDialog = false
                 Toast.makeText(context, "Added to playlist(s)", Toast.LENGTH_SHORT).show()
             },
-            onCreateNew = { name ->
+            onCreateNew = { name, existingSelected ->
+                existingSelected.forEach { id -> viewModel.addSongsToPlaylist(id, listOf(s.id)) }
                 viewModel.createPlaylist(name, listOf(s.id))
                 showPlaylistDialog = false
-                Toast.makeText(context, "Playlist created", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Playlist created & song added", Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -1053,6 +1207,7 @@ private fun PlayerOverflowMenu(
     onBookmarks: () -> Unit,
     onAbRepeat: () -> Unit,
     onShowLyrics: () -> Unit,
+    onDeleteLyrics: () -> Unit,
     onSongDetails: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1061,27 +1216,16 @@ private fun PlayerOverflowMenu(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri: android.net.Uri? ->
         if (uri != null) {
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            scope.launch {
                 try {
-                    val lrcText = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                    if (!lrcText.isNullOrBlank()) {
-                        val audioFile = java.io.File(song.filePath)
-                        val targetLrc = if (audioFile.exists() && audioFile.parentFile != null && audioFile.parentFile.canWrite()) {
-                            java.io.File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
-                        } else {
-                            val tideDir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC), "TideMusic")
-                            if (!tideDir.exists()) tideDir.mkdirs()
-                            java.io.File(tideDir, "${song.title.ifBlank { "song" }}.lrc")
-                        }
-                        targetLrc.writeText(lrcText)
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            android.widget.Toast.makeText(context, "Lyrics attached successfully!", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    val ok = LyricsHelper.attachLrcFromUri(context, song, uri)
+                    android.widget.Toast.makeText(
+                        context,
+                        if (ok) "Lyrics attached successfully!" else "Could not read lyrics file",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 } catch (e: Exception) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        android.widget.Toast.makeText(context, "Failed to attach lyrics: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                    android.widget.Toast.makeText(context, "Failed to attach lyrics: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1095,6 +1239,10 @@ private fun PlayerOverflowMenu(
         CenteredMenuItem(Icons.Rounded.Description, "Add / Embed Lyrics (.lrc)") {
             onDismiss()
             lrcPickerLauncher.launch(arrayOf("*/*", "text/*", "application/octet-stream"))
+        }
+        CenteredMenuItem(Icons.Rounded.DeleteOutline, "Delete Lyrics") {
+            onDismiss()
+            onDeleteLyrics()
         }
         CenteredMenuItem(Icons.Rounded.MusicNote, "Show lyrics") {
             onDismiss()
@@ -1428,15 +1576,60 @@ private fun InfoBlock(label: String, value: String) {
 }
 
 @Composable
+fun DeleteLyricsConfirmDialog(
+    songTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.BasicAlertDialog(
+        onDismissRequest = onDismiss,
+        content = {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(TideColors.surfaceElevated)
+                    .padding(24.dp)
+                    .width(300.dp),
+            ) {
+                Text(
+                    text = "Delete Lyrics?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TideColors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Remove embedded audio lyrics and any attached .lrc/.vtt/.srt lyrics files for \"$songTitle\"?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TideColors.textSecondary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("CANCEL", color = TideColors.textSecondary)
+                    }
+                    TextButton(onClick = onConfirm) {
+                        Text("DELETE", color = TideColors.textPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
 fun AddToPlaylistDialog(
-    song: Song,
+    song: Song? = null,
+    headerTitle: String? = null,
     playlists: List<Playlist>,
     onDismiss: () -> Unit,
     onAdd: (Set<Long>) -> Unit,
-    onCreateNew: (String) -> Unit,
+    onCreateNew: (String, Set<Long>) -> Unit,
 ) {
     var selected by remember { mutableStateOf(setOf<Long>()) }
-    var showNewName by remember { mutableStateOf(false) }
+    var showNewName by remember { mutableStateOf(playlists.isEmpty()) }
     var newName by remember { mutableStateOf("") }
 
     androidx.compose.material3.BasicAlertDialog(
@@ -1451,7 +1644,7 @@ fun AddToPlaylistDialog(
                     .heightIn(max = 480.dp),
             ) {
                 Text(
-                    song.title,
+                    headerTitle ?: song?.title.orEmpty(),
                     style = MaterialTheme.typography.titleSmall,
                     color = TideColors.textSecondary,
                     maxLines = 1,
@@ -1488,9 +1681,10 @@ fun AddToPlaylistDialog(
                     }
                     if (playlists.isEmpty()) {
                         Text(
-                            "No custom playlists yet.",
+                            "No playlists yet — enter a name below to create one.",
                             color = TideColors.textSecondary,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
                     }
                 }
@@ -1498,13 +1692,13 @@ fun AddToPlaylistDialog(
                     androidx.compose.material3.OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Playlist name") },
+                        label = { Text("New playlist name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                 } else {
                     TextButton(onClick = { showNewName = true }) {
-                        Text("+  New Playlist", color = TideColors.textPrimary)
+                        Text("+  Create New Playlist", color = TideColors.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Row(
@@ -1512,21 +1706,48 @@ fun AddToPlaylistDialog(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("CANCEL", color = TideColors.accent)
+                        Text("CANCEL", color = TideColors.textSecondary)
                     }
+                    val canConfirm = (showNewName && newName.isNotBlank()) || selected.isNotEmpty()
                     TextButton(
+                        enabled = canConfirm,
                         onClick = {
                             if (showNewName && newName.isNotBlank()) {
-                                onCreateNew(newName.trim())
-                            } else {
+                                onCreateNew(newName.trim(), selected)
+                            } else if (selected.isNotEmpty()) {
                                 onAdd(selected)
                             }
                         },
                     ) {
-                        Text("ADD", color = TideColors.accent, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (showNewName && newName.isNotBlank()) "CREATE & ADD" else "ADD",
+                            color = if (canConfirm) TideColors.accent else TideColors.textSecondary,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
+        },
+    )
+}
+
+@Composable
+fun AddToPlaylistDialog(
+    song: Song,
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onAdd: (Set<Long>) -> Unit,
+    onCreateNew: (String) -> Unit,
+) {
+    AddToPlaylistDialog(
+        song = song,
+        headerTitle = null,
+        playlists = playlists,
+        onDismiss = onDismiss,
+        onAdd = onAdd,
+        onCreateNew = { name, existingSelected ->
+            existingSelected.forEach { _ -> }
+            onCreateNew(name)
         },
     )
 }
@@ -1542,8 +1763,9 @@ fun LyricsCanvasView(
     var lyrics by remember(song.id) { mutableStateOf<SongLyrics?>(null) }
     var isLoading by remember(song.id) { mutableStateOf(true) }
     var allowVerticalScroll by remember { mutableStateOf(true) }
+    val lyricsVersion by LyricsHelper.lyricsVersion.collectAsState()
 
-    LaunchedEffect(song.id) {
+    LaunchedEffect(song.id, lyricsVersion) {
         isLoading = true
         lyrics = LyricsHelper.loadLyrics(song)
         isLoading = false
@@ -1648,8 +1870,9 @@ fun LyricsCanvasView(
                 ) {
                     itemsIndexed(currentLyrics.lines, key = { index, item -> "${index}_${item.timestampMs}" }) { index, line ->
                         val isActive = index == activeIndex
+                        val lyricTextPrimary = TideColors.textPrimary
                         val textColor by androidx.compose.animation.animateColorAsState(
-                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.38f),
+                            targetValue = if (isActive) lyricTextPrimary else lyricTextPrimary.copy(alpha = 0.38f),
                             animationSpec = tween(durationMillis = 280),
                             label = "lyricColor"
                         )
@@ -1700,7 +1923,7 @@ fun LyricsCanvasView(
                             fontSize = 18.sp,
                             lineHeight = 28.sp,
                         ),
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = TideColors.textPrimary.copy(alpha = 0.85f),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         textAlign = TextAlign.Center,
                     )

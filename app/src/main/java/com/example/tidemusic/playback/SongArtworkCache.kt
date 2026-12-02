@@ -17,13 +17,24 @@ import com.example.tidemusic.util.PlaceholderArt
  */
 object SongArtworkCache {
 
-    private val cache = LruCache<Long, Bitmap>(30)
+    private val cache = LruCache<Long, Bitmap>(8)
 
     fun get(songId: Long): Bitmap? = cache.get(songId)
 
     fun put(songId: Long, bitmap: Bitmap) {
         if (!bitmap.isRecycled) {
             cache.put(songId, bitmap)
+        }
+    }
+
+    /**
+     * Releases all cached bitmaps except the currently active track when the UI moves to background.
+     */
+    fun trimForBackground(activeSongId: Long?) {
+        val activeBitmap = activeSongId?.let { cache.get(it) }
+        cache.evictAll()
+        if (activeSongId != null && activeBitmap != null && !activeBitmap.isRecycled) {
+            cache.put(activeSongId, activeBitmap)
         }
     }
 

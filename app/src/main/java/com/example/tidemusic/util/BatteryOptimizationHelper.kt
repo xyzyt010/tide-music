@@ -20,6 +20,16 @@ object BatteryOptimizationHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun hasPrompted(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BATTERY_PROMPTED, false)
+    }
+
+    fun markPrompted(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply()
+    }
+
     /**
      * Launches the system dialog or settings to allow unrestricted background execution.
      */
@@ -37,22 +47,19 @@ object BatteryOptimizationHelper {
         }
     }
 
+    fun shouldShowBackgroundPermissionPrompt(context: Context): Boolean {
+        return !isIgnoringBatteryOptimizations(context) && !hasPrompted(context)
+    }
+
     /**
-     * Shows a polite, informative prompt explaining why unrestricted background access
-     * is beneficial for uninterrupted music playback when closed from Recents or when screen is locked.
+     * Legacy AlertDialog helper preserved for compatibility.
      */
     fun promptIfNeeded(activity: Activity) {
-        if (isIgnoringBatteryOptimizations(activity)) return
-
-        val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val hasPrompted = prefs.getBoolean(KEY_BATTERY_PROMPTED, false)
-        if (hasPrompted) return
-
-        prefs.edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply()
-
+        if (!shouldShowBackgroundPermissionPrompt(activity)) return
+        markPrompted(activity)
         android.app.AlertDialog.Builder(activity)
             .setTitle("Keep Music Playing in Background")
-            .setMessage("Android power saving can pause playback when you swipe Tide Music away from Recent Apps or lock your screen.\n\nAllow unrestricted background battery usage so your music never stops?")
+            .setMessage("Android power saving can pause playback when you remove Tide Music from Recent Apps or lock your screen.\n\nAllow unrestricted background playback so music keeps playing cleanly (and stops cleanly when paused after closing)?")
             .setPositiveButton("Allow") { _, _ ->
                 requestIgnoreBatteryOptimizations(activity)
             }

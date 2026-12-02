@@ -100,7 +100,7 @@ class ArtistDetailViewModel(
     }
 
     fun shuffleAll() {
-        playback.shuffleAll(_tracks.value)
+        playback.shuffleQueue(_tracks.value)
     }
 }
 
@@ -174,7 +174,7 @@ fun ArtistDetailScreen(
                                 modifier = Modifier.weight(1f),
                                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                                     containerColor = TideColors.accent,
-                                    contentColor = Color.Black,
+                                    contentColor = if (TideColors.isDark) Color.Black else Color.White,
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                             ) {
@@ -217,7 +217,7 @@ fun ArtistDetailScreen(
 
                         HorizontalDivider(
                             modifier = Modifier.padding(top = 14.dp),
-                            color = Color.White.copy(alpha = 0.08f),
+                            color = TideColors.outline,
                             thickness = 1.dp
                         )
                     }
@@ -234,6 +234,15 @@ fun ArtistDetailScreen(
                 state = multiSelect,
                 allIds = tracks.map { it.id },
                 playlists = playlists,
+                resolveItemName = { id ->
+                    val s = tracks.firstOrNull { it.id == id }
+                    s?.filePath?.substringAfterLast('/')?.ifBlank { s.title } ?: ""
+                },
+                onRename = { id, newName -> scope.launch { ServiceLocator.repository.renameFile(id, newName) } },
+                onExclude = { ids ->
+                    val targets = tracks.filter { it.id in ids }
+                    scope.launch { ServiceLocator.repository.excludeFoldersAndSongs(emptyList(), targets) }
+                },
                 onDelete = { ids -> scope.launch { ServiceLocator.repository.deletePermanently(ids.toList()) } },
                 onAddToPlaylist = { playlistId, songIds -> scope.launch { ServiceLocator.repository.addSongsToPlaylist(playlistId, songIds) } },
                 modifier = Modifier.align(Alignment.BottomCenter),

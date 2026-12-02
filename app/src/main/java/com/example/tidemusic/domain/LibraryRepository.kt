@@ -82,9 +82,13 @@ class LibraryRepository constructor(
 
             // Phase 1: Fast MediaStore ingest (instant UI response)
             val msScanned = scanner.scan()
-            val excluded = com.example.tidemusic.di.ServiceLocator.settingsManager.getExcludedFolders()
-            val filteredMs = if (excluded.isEmpty()) msScanned else msScanned.filter { track ->
-                excluded.none { ex -> track.filePath.startsWith(ex) }
+            val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+            val excludedFolders = settings.getExcludedFolders()
+            val excludedSongs = settings.getExcludedSongs()
+            val filteredMs = if (excludedFolders.isEmpty() && excludedSongs.isEmpty()) msScanned else {
+                msScanned.filterNot { track ->
+                    settings.isTrackExcluded(track.filePath, track.id, excludedFolders, excludedSongs)
+                }
             }
 
             val existing = songDao.observeAllSongs().first().associateBy { it.id }
@@ -108,22 +112,33 @@ class LibraryRepository constructor(
             }
 
             if (rawScanned.isNotEmpty()) {
-                val filteredRaw = if (excluded.isEmpty()) rawScanned else rawScanned.filter { track ->
-                    excluded.none { ex -> track.filePath.startsWith(ex) }
+                val filteredRaw = if (excludedFolders.isEmpty() && excludedSongs.isEmpty()) rawScanned else {
+                    rawScanned.filterNot { track ->
+                        settings.isTrackExcluded(track.filePath, track.id, excludedFolders, excludedSongs)
+                    }
                 }
                 val (rawSongs, rawAlbums, rawArtists) = scanner.toEntities(filteredRaw)
                 val preservedRawSongs = preserveSongMetadata(rawSongs, existing)
                 songDao.upsertAll(preservedRawSongs)
                 albumDao.upsertAllAlbums(rawAlbums)
                 albumDao.upsertAllArtists(rawArtists)
-
-                val allSongs = songDao.observeAllSongs().first()
-                val updatedTree = treeBuilder.build(allSongs, includePrefixes)
-                folderDao.deleteAll()
-                folderDao.upsertAll(updatedTree.folders)
             }
 
-            _scanProgress.value = ScanProgress(isScanning = false, stage = "Ready", count = msSongs.size + rawScanned.size)
+            // Purge any DB songs that belong to excluded folders or excluded songs
+            if (excludedFolders.isNotEmpty() || excludedSongs.isNotEmpty()) {
+                val allInDb = songDao.observeAllSongs().first()
+                val toRemove = allInDb.filter { song ->
+                    settings.isTrackExcluded(song.filePath, song.id, excludedFolders, excludedSongs)
+                }
+                if (toRemove.isNotEmpty()) {
+                    songDao.deleteByIds(toRemove.map { it.id })
+                }
+            }
+
+            rebuildDerivedTablesFromSongs(includePrefixes)
+
+            val totalCount = songDao.observeAllSongs().first().size
+            _scanProgress.value = ScanProgress(isScanning = false, stage = "Ready", count = totalCount)
         } finally {
             scanMutex.unlock()
         }
@@ -136,9 +151,13 @@ class LibraryRepository constructor(
         if (!scanMutex.tryLock()) return@withContext
         try {
             val msScanned = scanner.scan()
-            val excluded = com.example.tidemusic.di.ServiceLocator.settingsManager.getExcludedFolders()
-            val filteredMs = if (excluded.isEmpty()) msScanned else msScanned.filter { track ->
-                excluded.none { ex -> track.filePath.startsWith(ex) }
+            val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+            val excludedFolders = settings.getExcludedFolders()
+            val excludedSongs = settings.getExcludedSongs()
+            val filteredMs = if (excludedFolders.isEmpty() && excludedSongs.isEmpty()) msScanned else {
+                msScanned.filterNot { track ->
+                    settings.isTrackExcluded(track.filePath, track.id, excludedFolders, excludedSongs)
+                }
             }
 
             val existing = songDao.observeAllSongs().first().associateBy { it.id }
@@ -154,19 +173,18 @@ class LibraryRepository constructor(
                 albumDao.upsertAllArtists(artists)
             }
 
-            // Remove any songs in DB that are now in excluded folders
-            if (excluded.isNotEmpty()) {
+            // Remove any songs in DB that are now in excluded folders or excluded songs
+            if (excludedFolders.isNotEmpty() || excludedSongs.isNotEmpty()) {
                 val allSongsInDb = songDao.observeAllSongs().first()
-                val toRemove = allSongsInDb.filter { song -> excluded.any { ex -> song.filePath.startsWith(ex) } }
+                val toRemove = allSongsInDb.filter { song ->
+                    settings.isTrackExcluded(song.filePath, song.id, excludedFolders, excludedSongs)
+                }
                 if (toRemove.isNotEmpty()) {
                     songDao.deleteByIds(toRemove.map { it.id })
                 }
             }
 
-            val allSongs = songDao.observeAllSongs().first()
-            val folderTree = treeBuilder.build(allSongs, includePrefixes)
-            folderDao.deleteAll()
-            folderDao.upsertAll(folderTree.folders)
+            rebuildDerivedTablesFromSongs(includePrefixes)
         } finally {
             scanMutex.unlock()
         }
@@ -174,15 +192,55 @@ class LibraryRepository constructor(
 
     /** Used by the Download screen (Section 8.6) — only re-index a small folder. */
     suspend fun rescanFolder(prefix: String) = withContext(Dispatchers.IO) {
-        val scanned = scanner.scan().filter { it.filePath.startsWith(prefix) }
+        val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+        val excludedFolders = settings.getExcludedFolders()
+        val excludedSongs = settings.getExcludedSongs()
+        val scanned = scanner.scan().filter { track ->
+            track.filePath.startsWith(prefix) &&
+                !settings.isTrackExcluded(track.filePath, track.id, excludedFolders, excludedSongs)
+        }
         if (scanned.isEmpty()) return@withContext
         val existing = songDao.observeAllSongs().first().associateBy { it.id }
         val (songs, _, _) = scanner.toEntities(scanned)
         val preservedSongs = preserveSongMetadata(songs, existing)
         songDao.upsertAll(preservedSongs)
+        rebuildDerivedTablesFromSongs(null)
+    }
+
+    /** Rebuilds Folders, Albums, and Artists cleanly from current Room [SongEntity] rows. */
+    private suspend fun rebuildDerivedTablesFromSongs(includePrefixes: Collection<String>? = null) {
         val allSongs = songDao.observeAllSongs().first()
-        val folderTree = treeBuilder.build(allSongs, null)
-        folderDao.deleteAll(); folderDao.upsertAll(folderTree.folders)
+        val folderTree = treeBuilder.build(allSongs, includePrefixes)
+        folderDao.deleteAll()
+        folderDao.upsertAll(folderTree.folders)
+
+        val tracksForEntities = allSongs.map { s ->
+            MediaStoreScanner.ScannedTrack(
+                id = s.id,
+                filePath = s.filePath,
+                uri = s.uri,
+                title = s.title,
+                artist = s.artist,
+                album = s.album,
+                albumArtist = null,
+                durationMs = s.durationMs,
+                dateAdded = s.dateAdded,
+                dateModified = s.dateModified,
+                size = s.size,
+                mimeType = s.mimeType,
+                bitrate = s.bitrate,
+                sampleRate = s.sampleRate,
+                trackNumber = s.trackNumber,
+                discNumber = s.discNumber,
+                folderId = s.folderId,
+                artworkUri = s.artworkUri,
+            )
+        }
+        val (_, albums, artists) = scanner.toEntities(tracksForEntities)
+        albumDao.deleteAllAlbums()
+        albumDao.upsertAllAlbums(albums)
+        albumDao.deleteAllArtists()
+        albumDao.upsertAllArtists(artists)
     }
 
     private fun preserveSongMetadata(
@@ -569,21 +627,242 @@ class LibraryRepository constructor(
                 } catch (_: Exception) {}
             }
         }
+        if (resolved.isNotEmpty()) {
+            rebuildDerivedTablesFromSongs(null)
+        }
         resolved
     }
 
+    /**
+     * Collects all song IDs contained anywhere inside any folder path in [folderPaths] (recursively).
+     */
+    suspend fun getSongIdsInFolders(folderPaths: Collection<String>): List<Long> = withContext(Dispatchers.IO) {
+        if (folderPaths.isEmpty()) return@withContext emptyList()
+        val cleanFolders = folderPaths.map { it.trimEnd('/') }.filter { it.isNotEmpty() }
+        if (cleanFolders.isEmpty()) return@withContext emptyList()
+        songDao.observeAllSongs().first()
+            .filter { song ->
+                cleanFolders.any { dir ->
+                    song.filePath.startsWith("$dir/", ignoreCase = true)
+                }
+            }
+            .map { it.id }
+    }
+
+    /**
+     * Deletes both selected folders (all audio files inside them) and individually selected songs permanently.
+     */
+    suspend fun deleteFoldersAndSongsPermanently(
+        folderPaths: Collection<String>,
+        songIds: Collection<Long>,
+    ) = withContext(Dispatchers.IO) {
+        val cleanFolders = folderPaths.map { it.trimEnd('/') }.filter { it.isNotEmpty() }
+        val inFolders = getSongIdsInFolders(cleanFolders)
+        val allTargetIds = (songIds + inFolders).distinct()
+        if (allTargetIds.isNotEmpty()) {
+            deletePermanently(allTargetIds)
+        }
+        // Clean up empty directories on disk after removing tracks inside them
+        for (path in cleanFolders) {
+            try {
+                val dir = java.io.File(path)
+                if (dir.exists() && dir.isDirectory) {
+                    val remainingFiles = dir.walkTopDown().any { it.isFile }
+                    if (!remainingFiles) {
+                        dir.deleteRecursively()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        rebuildDerivedTablesFromSongs(null)
+    }
+
+    /**
+     * Excludes folders (including nested subfolders) and/or individual songs from the library
+     * without deleting the physical files on disk.
+     */
+    suspend fun excludeFoldersAndSongs(
+        folderPaths: Collection<String>,
+        songs: Collection<Song>,
+    ) = withContext(Dispatchers.IO) {
+        val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+        val excludedFolders = settings.getExcludedFolders().toMutableSet()
+        for (p in folderPaths) {
+            val clean = p.trimEnd('/')
+            if (clean.isNotEmpty()) excludedFolders.add(clean)
+        }
+        settings.saveExcludedFolders(excludedFolders)
+
+        val excludedSongs = settings.getExcludedSongs().toMutableSet()
+        for (s in songs) {
+            val key = s.filePath.ifBlank { "id:${s.id}" }
+            excludedSongs.add(key)
+        }
+        settings.saveExcludedSongs(excludedSongs)
+
+        val allSongs = songDao.observeAllSongs().first()
+        val toRemove = allSongs.filter { s ->
+            settings.isTrackExcluded(s.filePath, s.id, excludedFolders, excludedSongs)
+        }
+        if (toRemove.isNotEmpty()) {
+            val ids = toRemove.map { it.id }
+            songDao.deleteByIds(ids)
+            for (id in ids) {
+                playlistDao.removeAllSongReferences(id)
+                queueDao.removeSongFromAllSessions(id)
+            }
+        }
+        rebuildDerivedTablesFromSongs(null)
+    }
+
+    suspend fun includeBackFolder(path: String) = withContext(Dispatchers.IO) {
+        val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+        val current = settings.getExcludedFolders().toMutableSet()
+        current.removeAll { it.trimEnd('/').equals(path.trimEnd('/'), ignoreCase = true) }
+        settings.saveExcludedFolders(current)
+        rescanFull()
+    }
+
+    suspend fun includeBackSong(entry: String) = withContext(Dispatchers.IO) {
+        val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+        val current = settings.getExcludedSongs().toMutableSet()
+        current.removeAll { it.equals(entry, ignoreCase = true) }
+        settings.saveExcludedSongs(current)
+        rescanFull()
+    }
+
     suspend fun renameFile(songId: Long, newName: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanInput = newName.trim()
+        if (cleanInput.isBlank() || cleanInput.contains('/') || cleanInput.contains('\\')) return@withContext false
+
         val song = songDao.getById(songId) ?: return@withContext false
         if (song.filePath.isBlank()) return@withContext false
         val file = java.io.File(song.filePath)
         if (!file.exists()) return@withContext false
         val parent = file.parentFile ?: return@withContext false
-        val newFile = java.io.File(parent, newName)
-        if (file.renameTo(newFile)) {
-            songDao.upsertAll(listOf(song.copy(filePath = newFile.absolutePath, title = newName.substringBeforeLast('.'))))
-            true
+
+        val oldExt = file.extension
+        val finalName = if (cleanInput.contains('.') || oldExt.isBlank()) {
+            cleanInput
         } else {
-            false
+            "$cleanInput.$oldExt"
+        }
+        val newFile = java.io.File(parent, finalName)
+        if (newFile.absolutePath == file.absolutePath) return@withContext true
+
+        var renamed = try { file.renameTo(newFile) } catch (_: Exception) { false }
+        if (!renamed && song.uri.isNotBlank() && song.uri.startsWith("content://")) {
+            renamed = try {
+                val cv = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, finalName)
+                }
+                context.contentResolver.update(android.net.Uri.parse(song.uri), cv, null, null) > 0 && newFile.exists()
+            } catch (_: Exception) { false }
+        }
+        if (!renamed) return@withContext false
+
+        // Rename matching lyrics/subtitle sidecar files so synced lyrics stay linked
+        val oldStem = file.nameWithoutExtension
+        val newStem = newFile.nameWithoutExtension
+        parent.listFiles()?.forEach { sidecar ->
+            val extLower = sidecar.extension.lowercase()
+            if (sidecar.isFile && (extLower == "lrc" || extLower == "vtt" || extLower == "srt") &&
+                sidecar.nameWithoutExtension.equals(oldStem, ignoreCase = true)
+            ) {
+                try { sidecar.renameTo(java.io.File(parent, "$newStem.${sidecar.extension}")) } catch (_: Exception) {}
+            }
+        }
+
+        migrateRenamedSongEntity(song, newFile.absolutePath, newStem)
+        try {
+            android.media.MediaScannerConnection.scanFile(
+                context,
+                arrayOf(file.absolutePath, newFile.absolutePath),
+                null,
+                null,
+            )
+        } catch (_: Exception) {}
+        true
+    }
+
+    suspend fun renameFolder(oldPath: String, newFolderName: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanName = newFolderName.trim()
+        if (cleanName.isBlank() || cleanName == "." || cleanName == ".." ||
+            cleanName.contains('/') || cleanName.contains('\\')
+        ) {
+            return@withContext false
+        }
+        val oldDir = java.io.File(oldPath.trimEnd('/'))
+        if (!oldDir.exists() || !oldDir.isDirectory) return@withContext false
+        val parent = oldDir.parentFile ?: return@withContext false
+        val newDir = java.io.File(parent, cleanName)
+        if (newDir.absolutePath == oldDir.absolutePath) return@withContext true
+        if (newDir.exists()) return@withContext false
+
+        val renamed = try { oldDir.renameTo(newDir) } catch (_: Exception) { false }
+        if (!renamed) return@withContext false
+
+        val oldPrefix = oldDir.absolutePath.trimEnd('/') + "/"
+        val newPrefix = newDir.absolutePath.trimEnd('/') + "/"
+        val scanTargets = mutableListOf<String>()
+        val affected = songDao.observeAllSongs().first().filter {
+            it.filePath.startsWith(oldPrefix, ignoreCase = true)
+        }
+        for (song in affected) {
+            val suffix = song.filePath.substring(oldPrefix.length)
+            val newSongPath = newPrefix + suffix
+            scanTargets.add(song.filePath)
+            scanTargets.add(newSongPath)
+            migrateRenamedSongEntity(song, newSongPath, song.title)
+        }
+
+        // Update any nested excluded paths pointing inside oldDir
+        val settings = com.example.tidemusic.di.ServiceLocator.settingsManager
+        val exFolders = settings.getExcludedFolders().map { f ->
+            if (f.startsWith(oldPrefix, ignoreCase = true)) newPrefix + f.substring(oldPrefix.length)
+            else if (f.trimEnd('/').equals(oldDir.absolutePath.trimEnd('/'), ignoreCase = true)) newDir.absolutePath
+            else f
+        }.toSet()
+        settings.saveExcludedFolders(exFolders)
+
+        rebuildDerivedTablesFromSongs(null)
+        if (scanTargets.isNotEmpty()) {
+            try {
+                android.media.MediaScannerConnection.scanFile(context, scanTargets.toTypedArray(), null, null)
+            } catch (_: Exception) {}
+        }
+        true
+    }
+
+    private suspend fun migrateRenamedSongEntity(oldSong: SongEntity, newFilePath: String, newTitle: String) {
+        val newId = StableIds.pathId(newFilePath)
+        val newFolderPath = newFilePath.substringBeforeLast('/', "")
+        val newFolderId = if (newFolderPath.isBlank()) null else StableIds.folderId(newFolderPath)
+        val updated = oldSong.copy(
+            id = newId,
+            filePath = newFilePath,
+            title = newTitle,
+            folderId = newFolderId,
+        )
+        songDao.upsertAll(listOf(updated))
+        if (newId != oldSong.id) {
+            // Migrate user playlist membership and bookmarks from oldId -> newId cleanly
+            val allPlaylists = playlistDao.observePlaylists().first().filterNot { it.isBuiltIn }
+            for (pl in allPlaylists) {
+                val ids = playlistDao.observeSongsInPlaylist(pl.id).first().map { it.id }
+                if (oldSong.id in ids) {
+                    val replaced = ids.map { if (it == oldSong.id) newId else it }.distinct()
+                    playlistDao.replaceSongs(pl.id, replaced)
+                }
+            }
+            val bookmarks = bookmarkDao.observeForSong(oldSong.id).first()
+            for (bm in bookmarks) {
+                bookmarkDao.insert(bm.copy(id = 0, songId = newId))
+            }
+            bookmarkDao.deleteForSong(oldSong.id)
+            playlistDao.removeAllSongReferences(oldSong.id)
+            queueDao.removeSongFromAllSessions(oldSong.id)
+            songDao.deleteByIds(listOf(oldSong.id))
         }
     }
 
