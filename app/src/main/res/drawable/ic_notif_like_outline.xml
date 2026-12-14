@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outlined thumbs-up: same silhouette stroked instead of filled (not-liked state). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineJoin="round"
+        android:pathData="M1.8,20.2h3.4V9.8H1.8v10.4zM22.1,10c0,-0.68 -0.55,-1.2 -1.2,-1.2h-5.9l0.9,-4.3c0.1,-0.55 -0.07,-1.1 -0.46,-1.48L14.2,2 7.8,8.2C7.35,8.65 7.1,9.25 7.1,9.85V19c0,1.05 0.85,1.9 1.9,1.9h8.85c0.78,0 1.45,-0.47 1.72,-1.14l2.85,-6.65c0.09,-0.2 0.13,-0.42 0.13,-0.64V10z" />
+</vector>

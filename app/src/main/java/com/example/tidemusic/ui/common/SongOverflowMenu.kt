@@ -16,8 +16,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -27,6 +25,8 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -231,7 +231,7 @@ fun SongOverflowMenu(
         onDismiss = onDismiss,
         title = song.title.ifBlank { "Unknown" },
     ) {
-        // Favorite toggle row at top
+        // Like (thumbs-up) toggle row at top
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -239,7 +239,7 @@ fun SongOverflowMenu(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (isFavorite) "Favorited" else "Not favorited",
+                text = if (isFavorite) "Liked" else "Not liked",
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFavorite) TideColors.accent else TideColors.textSecondary,
                 modifier = Modifier.weight(1f),
@@ -258,8 +258,8 @@ fun SongOverflowMenu(
                 },
             ) {
                 Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Favorite",
+                    imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                    contentDescription = if (isFavorite) "Liked" else "Like",
                     tint = if (isFavorite) TideColors.accent else TideColors.textSecondary,
                 )
             }
@@ -327,6 +327,18 @@ fun SongOverflowMenu(
         CenteredMenuItem(Icons.Rounded.Info, "Song Info") {
             onDismiss()
             if (onShowInfo != null) onShowInfo() else showInfoSheet = true
+        }
+
+        // 5b. Source page (downloaded songs only): YouTube icon in theme colour
+        if (com.example.tidemusic.util.SourceUrlHelper.isOpenableWebUrl(song.sourceUrl)) {
+            CenteredMenuItem(
+                painter = androidx.compose.ui.res.painterResource(id = com.example.tidemusic.R.drawable.ic_youtube),
+                label = com.example.tidemusic.util.SourceUrlHelper.labelFor(song.sourceUrl),
+                tint = TideColors.accent,
+            ) {
+                onDismiss()
+                com.example.tidemusic.util.SourceUrlHelper.open(context, song.sourceUrl)
+            }
         }
 
         // 6. Lyrics

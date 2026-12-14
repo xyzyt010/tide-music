@@ -21,7 +21,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FiberNew
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.MoreVert
@@ -30,6 +29,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,7 +92,7 @@ class PlaylistsViewModel(
 
 private fun builtInIcon(name: String): ImageVector = when (name) {
     "All Songs" -> Icons.Rounded.MusicNote
-    "Favorites" -> Icons.Rounded.Favorite
+    "Favorites" -> Icons.Rounded.ThumbUp
     "Recently Added" -> Icons.Rounded.FiberNew
     "Recently Played" -> Icons.Rounded.PlayCircle
     "Most Played" -> Icons.Rounded.Star
@@ -104,7 +104,7 @@ private fun builtInIcon(name: String): ImageVector = when (name) {
 
 private fun builtInDescription(name: String): String = when (name) {
     "All Songs" -> "Every indexed track"
-    "Favorites" -> "Songs you've favorited"
+    "Favorites" -> "Songs you've liked"
     "Recently Added" -> "Newest additions"
     "Recently Played" -> "Playback history"
     "Most Played" -> "By play count"

@@ -153,6 +153,40 @@ fun CenteredMenuItem(
     }
 }
 
+/**
+ * Painter-icon variant of [CenteredMenuItem] for brand icons that are not
+ * Material ImageVectors (e.g. the YouTube play button). The icon is tinted
+ * with [tint] — the theme accent colour for the source-page item.
+ */
+@Composable
+fun CenteredMenuItem(
+    painter: androidx.compose.ui.graphics.painter.Painter,
+    label: String,
+    tint: Color = TideColors.accent,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painter,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = TideColors.textPrimary,
+        )
+    }
+}
+
 @Composable
 fun CenteredMenuDivider() {
     HorizontalDivider(

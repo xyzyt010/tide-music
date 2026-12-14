@@ -68,4 +68,15 @@ interface SongDao {
 
     @Query("UPDATE songs SET title = :title, artist = :artist, album = :album WHERE id = :id")
     suspend fun updateTags(id: Long, title: String, artist: String, album: String)
+
+    /** Records the page a downloaded track came from (shown as the YouTube/source button). */
+    @Query("UPDATE songs SET source_url = :url WHERE id = :id")
+    suspend fun setSourceUrl(id: Long, url: String)
+
+    @Query("UPDATE songs SET source_url = :url WHERE file_path = :path")
+    suspend fun setSourceUrlByPath(path: String, url: String)
+
+    /** Backfill variant: only fills songs that have no source recorded yet. */
+    @Query("UPDATE songs SET source_url = :url WHERE file_path = :path AND source_url = ''")
+    suspend fun setSourceUrlByPathIfBlank(path: String, url: String)
 }

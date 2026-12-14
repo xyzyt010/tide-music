@@ -39,6 +39,7 @@ class MediaStoreScanner(private val context: Context) {
         val discNumber: Int,
         val folderId: Long?,
         val artworkUri: String?,
+        val sourceUrl: String = "",
     )
 
     /** Queries the OS media index for all audio files and returns them as ScannedTracks. */
@@ -234,6 +235,7 @@ class MediaStoreScanner(private val context: Context) {
                 isFavorite = false,
                 folderId = t.folderId,
                 artworkUri = t.artworkUri,
+                sourceUrl = t.sourceUrl,
             )
         }
 

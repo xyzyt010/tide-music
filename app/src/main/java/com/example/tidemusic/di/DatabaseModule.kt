@@ -16,8 +16,19 @@ import com.example.tidemusic.data.db.TideMusicDatabase
  *  the database + DAOs are constructable in one place, callable from [ServiceLocator.init]. */
 internal object DatabaseModule {
 
+    /**
+     * v3 -> v4: adds `songs.source_url` (the page a download came from).
+     * A real migration (not destructive) so favorites/playlists/queue survive the upgrade.
+     */
+    private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+        override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE songs ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     fun provideDatabase(context: Context): TideMusicDatabase =
         Room.databaseBuilder(context, TideMusicDatabase::class.java, TideMusicDatabase.NAME)
+            .addMigrations(MIGRATION_3_4)
             .fallbackToDestructiveMigration(true)
             .build()
 

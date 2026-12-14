@@ -284,7 +284,7 @@ class YtDlpDownloadManager(
                     libraryRepository.ensureYtDlpPlaylist()
                     libraryRepository.rescanIncremental()
                     for (path in scanPaths) {
-                        addPathToYtDlpPlaylist(path)
+                        addPathToYtDlpPlaylist(path, url)
                     }
                 } catch (e: Exception) {
                     Log.e("YtDlpDownload", "Failed direct rescanIncremental / Download playlist", e)
@@ -309,7 +309,7 @@ class YtDlpDownloadManager(
                             try {
                                 libraryRepository.rescanIncremental()
                                 for (path in scanPaths) {
-                                    addPathToYtDlpPlaylist(path)
+                                    addPathToYtDlpPlaylist(path, url)
                                 }
                             } catch (_: Exception) {}
                         }
@@ -334,11 +334,18 @@ class YtDlpDownloadManager(
         }
     }
 
-    private suspend fun addPathToYtDlpPlaylist(path: String) {
+    private suspend fun addPathToYtDlpPlaylist(path: String, sourceUrl: String = "") {
         try {
+            // Record where this download came from (YouTube link) on the song's
+            // metadata first by path — works even before the id is known — then
+            // by id once the row exists. Rescans preserve it (see repository).
+            if (sourceUrl.isNotBlank()) {
+                libraryRepository.setSongSourceUrlByPath(path, sourceUrl)
+            }
             val song = libraryRepository.findSongByFilePath(path)
             if (song != null) {
                 libraryRepository.addSongToYtDlpPlaylist(song.id)
+                if (sourceUrl.isNotBlank()) libraryRepository.setSongSourceUrl(song.id, sourceUrl)
             } else {
                 // Path may differ slightly after MediaStore reindex — try basename match via rescan path
                 Log.w("YtDlpDownload", "Song not yet in library for path=$path")

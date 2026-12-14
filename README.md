@@ -63,6 +63,16 @@
 
 ---
 
+### 🎛️ Player screen & navigation (1.9.0)
+
+* **Borderless large album art** — the player artwork is now one big 1:1 album-style square (centre-cropped to fill, sized to fit the screen) with no border, outline or shadow around the image. Double-tap still opens the full-screen zoomable photo view.
+* **Volume + audio output in the top bar** — the empty space at the top of the player now holds a volume slider (synced with the hardware volume keys) and a small, readable output dropdown: **Auto** (system default), any single connected output (phone speaker — even while Bluetooth is connected — a Bluetooth headset, wired/USB audio), or **All connected devices**, which plays the same song on the phone speaker and the other connected outputs at the same time (via synced duplicate players; on some devices Android itself may keep the speaker muted while Bluetooth A2DP is active).
+* **Like, not favourite** — the like button is now a clean, minimal thumbs-up (filled when liked, outlined when not) in the player, song menus, the Liked playlist tile and the media notification. Previously liked songs and the Favorites playlist keep working unchanged.
+* **Source link for downloads** — songs downloaded in the app now record their original page (e.g. the YouTube link) in their metadata, preserved across library rescans. Such songs show an “Open on YouTube” button — YouTube icon in the theme accent colour — in the song-details sheet and the ⋯ menu, opening the original page.
+* **Two APKs, two bottom bars** — `standard` keeps the classic thin bottom bar; `glassDock` replaces it with a floating, translucent, 3D-lifted dock (pill-shaped, icon + label per destination, Nuvio-style) where the mini player also floats as a rounded card. The glass-dock build uses a different package id, so both APKs can be installed side by side.
+
+---
+
 ## 🛠️ Tech Stack
 
 * **UI**: Jetpack Compose & Material Design 3

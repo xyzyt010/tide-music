@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,7 +49,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import com.example.tidemusic.data.UiStyle
@@ -81,9 +80,11 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
@@ -102,8 +103,13 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -123,7 +129,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -593,12 +601,13 @@ fun PlayerScreen(
         }
 
         Column(Modifier.fillMaxSize()) {
-            // Minimal clean top bar (back button only)
+            // Top bar: collapse button on the left, and the previously-empty top
+            // space now carries the volume slider + discreet audio-output dropdown.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 0.dp),
+                    .padding(horizontal = 8.dp, vertical = 0.dp),
                 horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -612,6 +621,7 @@ fun PlayerScreen(
                         )
                     }
                 }
+                PlayerVolumeAndOutputBar(modifier = Modifier.weight(1f))
             }
 
             Column(
@@ -632,25 +642,21 @@ fun PlayerScreen(
                         .weight(1f),
                 ) { page ->
                     if (page == 0) {
-                        Box(
+                        // Large 1:1 album square: as big as the pager area allows
+                        // (width- or height-bound, whichever is smaller) with NO
+                        // border, outline or shadow around the image — just the
+                        // photo itself. Double-tap still opens the full-view preview.
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
+                            val artSize = (minOf(maxWidth, maxHeight) - 4.dp).coerceAtLeast(120.dp)
                             PlayerArtwork(
                                 song = s,
                                 modifier = Modifier
-                                    .fillMaxWidth(0.85f)
-                                    .heightIn(max = 280.dp)
-                                    .then(
-                                        when (activeStyle) {
-                                            UiStyle.AIRY_LIGHT -> Modifier.shadow(16.dp, RoundedCornerShape(16.dp), clip = false)
-                                            UiStyle.WARM_VINYL -> Modifier.border(1.dp, TideColors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                                            UiStyle.MIDNIGHT_AURORA -> Modifier.border(1.dp, TideColors.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
-                                            UiStyle.AMOLED_DARK -> Modifier
-                                        }
-                                    )
+                                    .size(artSize)
                                     .pointerInput(s.id) {
                                         detectTapGestures(
                                             onDoubleTap = { showPhotoPreview = true },
@@ -759,7 +765,7 @@ fun PlayerScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Clean action row: Favorite, Repeat, Shuffle, 3-dot Menu (no clutter!)
+                // Clean action row: Like (thumbs-up), Repeat, Shuffle, 3-dot Menu (no clutter!)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -767,8 +773,8 @@ fun PlayerScreen(
                 ) {
                     IconButton(onClick = { viewModel.toggleFavorite(s.id, !isFavorite) }) {
                         Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "Favorite",
+                            imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                            contentDescription = if (isFavorite) "Liked" else "Like",
                             tint = if (isFavorite) TideColors.accent else TideColors.textPrimary.copy(alpha = 0.8f),
                         )
                     }
@@ -1273,6 +1279,17 @@ private fun PlayerOverflowMenu(
             onDismiss()
             onSongDetails()
         }
+        if (com.example.tidemusic.util.SourceUrlHelper.isOpenableWebUrl(song.sourceUrl)) {
+            val ytLabel = com.example.tidemusic.util.SourceUrlHelper.labelFor(song.sourceUrl)
+            CenteredMenuItem(
+                painter = painterResource(id = R.drawable.ic_youtube),
+                label = ytLabel,
+                tint = TideColors.accent,
+            ) {
+                onDismiss()
+                com.example.tidemusic.util.SourceUrlHelper.open(context, song.sourceUrl)
+            }
+        }
         CenteredMenuDivider()
         CenteredMenuItem(Icons.Rounded.Edit, "Edit tags") {
             onDismiss()
@@ -1549,6 +1566,46 @@ fun SongInfoContent(
         }
         if (song.uri.isNotBlank()) {
             InfoBlock("URI", song.uri)
+        }
+
+        if (com.example.tidemusic.util.SourceUrlHelper.isOpenableWebUrl(song.sourceUrl)) {
+            // Downloaded song: prominent source button (YouTube icon in theme colour)
+            // that opens the original page this track was downloaded from.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(TideColors.accent.copy(alpha = 0.14f))
+                    .clickable {
+                        com.example.tidemusic.util.SourceUrlHelper.open(context, song.sourceUrl)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_youtube),
+                    contentDescription = com.example.tidemusic.util.SourceUrlHelper.labelFor(song.sourceUrl),
+                    tint = TideColors.accent,
+                    modifier = Modifier.size(26.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = com.example.tidemusic.util.SourceUrlHelper.labelFor(song.sourceUrl),
+                        color = TideColors.accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = song.sourceUrl,
+                        color = TideColors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         Row(
@@ -1926,6 +1983,255 @@ fun LyricsCanvasView(
                         color = TideColors.textPrimary.copy(alpha = 0.85f),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun outputKindLabel(device: com.example.tidemusic.playback.AudioOutputDevice): String =
+    when {
+        device.isSpeaker -> "Phone speaker"
+        device.isBluetooth -> "Bluetooth"
+        device.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
+            device.type == android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY ||
+            device.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "USB audio"
+        device.type == android.media.AudioDeviceInfo.TYPE_HDMI -> "HDMI"
+        device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired"
+        else -> "Audio output"
+    }
+
+private fun outputIconFor(device: com.example.tidemusic.playback.AudioOutputDevice): ImageVector = when {
+    device.isSpeaker -> Icons.Rounded.Speaker
+    device.isBluetooth -> Icons.Rounded.Bluetooth
+    device.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
+        device.type == android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY ||
+        device.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+        device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        device.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> Icons.Rounded.Headphones
+    else -> Icons.Rounded.Speaker
+}
+
+/**
+ * Top-of-player bar filling the previously empty space next to the collapse button:
+ * a music-volume slider (synced with the hardware volume keys) and a small, discreet
+ * but readable audio-output dropdown — Auto, one specific output (speaker even while
+ * Bluetooth is connected, a Bluetooth set, wired/USB), or All connected devices.
+ */
+@Composable
+private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val manager = ServiceLocator.playbackController.audioOutputManager
+    val devices by manager.devices.collectAsState()
+    val selection by manager.selection.collectAsState()
+
+    var volumeMax by remember { mutableIntStateOf(manager.musicVolumeMax()) }
+    var volume by remember { mutableIntStateOf(manager.musicVolume()) }
+    var outputMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        manager.refreshDevices()
+        volumeMax = manager.musicVolumeMax()
+        volume = manager.musicVolume()
+    }
+
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: Intent?) {
+                if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                    volumeMax = manager.musicVolumeMax()
+                    volume = manager.musicVolume()
+                }
+            }
+        }
+        val filter = android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, android.content.Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {}
+        onDispose {
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
+
+    val volumeFraction = if (volumeMax > 0) volume.toFloat() / volumeMax.toFloat() else 0f
+    val volumePercent = (volumeFraction * 100f).toInt().coerceIn(0, 100)
+    val volumeIcon = when {
+        volume <= 0 -> Icons.Rounded.VolumeOff
+        volumeFraction < 0.5f -> Icons.Rounded.VolumeDown
+        else -> Icons.Rounded.VolumeUp
+    }
+
+    val effectiveDevice = devices.firstOrNull { it.isBluetooth } ?: devices.firstOrNull { it.isSpeaker }
+    val chipText = when (selection.mode) {
+        com.example.tidemusic.playback.AudioOutputMode.AUTO ->
+            effectiveDevice?.label?.takeIf { it.isNotBlank() } ?: "Auto"
+        com.example.tidemusic.playback.AudioOutputMode.ALL -> "All devices"
+        com.example.tidemusic.playback.AudioOutputMode.DEVICE ->
+            devices.firstOrNull { it.key == selection.deviceKey }?.label ?: selection.label
+    }
+    val chipIcon = when (selection.mode) {
+        com.example.tidemusic.playback.AudioOutputMode.ALL -> Icons.Rounded.Devices
+        com.example.tidemusic.playback.AudioOutputMode.DEVICE ->
+            devices.firstOrNull { it.key == selection.deviceKey }?.let { outputIconFor(it) } ?: Icons.Rounded.Speaker
+        com.example.tidemusic.playback.AudioOutputMode.AUTO ->
+            effectiveDevice?.let { outputIconFor(it) } ?: Icons.Rounded.Speaker
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = volumeIcon,
+            contentDescription = "Volume",
+            tint = TideColors.textPrimary.copy(alpha = 0.75f),
+            modifier = Modifier.size(18.dp),
+        )
+        Slider(
+            value = volume.toFloat(),
+            onValueChange = { v ->
+                val next = v.toInt().coerceIn(0, volumeMax)
+                volume = next
+                manager.setMusicVolume(next)
+            },
+            valueRange = 0f..volumeMax.toFloat().coerceAtLeast(1f),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp),
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = TideColors.textPrimary,
+                activeTrackColor = TideColors.textPrimary,
+                inactiveTrackColor = TideColors.textPrimary.copy(alpha = 0.25f),
+            ),
+        )
+        Text(
+            text = "$volumePercent%",
+            color = TideColors.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.width(32.dp),
+        )
+
+        // Discreet output dropdown chip.
+        Box {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(TideColors.surfaceElevated.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { outputMenuOpen = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = chipIcon,
+                    contentDescription = "Audio output",
+                    tint = TideColors.textPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = chipText,
+                    color = TideColors.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 104.dp),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Choose audio output",
+                    tint = TideColors.textPrimary.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            DropdownMenu(
+                expanded = outputMenuOpen,
+                onDismissRequest = { outputMenuOpen = false },
+                containerColor = TideColors.surfaceElevated,
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("Auto", color = TideColors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "System default — Bluetooth when connected",
+                                color = TideColors.textSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Speaker, null, tint = TideColors.textSecondary, modifier = Modifier.size(20.dp))
+                    },
+                    trailingIcon = if (selection.mode == com.example.tidemusic.playback.AudioOutputMode.AUTO) {
+                        { Icon(Icons.Rounded.Check, null, tint = TideColors.accent, modifier = Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = {
+                        manager.clearSelection()
+                        outputMenuOpen = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("All connected devices", color = TideColors.textPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Same song on speaker + Bluetooth / wired together",
+                                color = TideColors.textSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Devices, null, tint = TideColors.textSecondary, modifier = Modifier.size(20.dp))
+                    },
+                    trailingIcon = if (selection.mode == com.example.tidemusic.playback.AudioOutputMode.ALL) {
+                        { Icon(Icons.Rounded.Check, null, tint = TideColors.accent, modifier = Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = {
+                        manager.selectAllDevices()
+                        outputMenuOpen = false
+                    },
+                )
+                HorizontalDivider(color = TideColors.outline)
+
+                if (devices.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("No audio outputs found", color = TideColors.textSecondary) },
+                        onClick = { outputMenuOpen = false },
+                    )
+                }
+                devices.forEach { device ->
+                    val isChosen = selection.mode == com.example.tidemusic.playback.AudioOutputMode.DEVICE &&
+                        selection.deviceKey == device.key
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(device.label, color = TideColors.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(outputKindLabel(device), color = TideColors.textSecondary, fontSize = 11.sp)
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(outputIconFor(device), null, tint = TideColors.textSecondary, modifier = Modifier.size(20.dp))
+                        },
+                        trailingIcon = if (isChosen) {
+                            { Icon(Icons.Rounded.Check, null, tint = TideColors.accent, modifier = Modifier.size(18.dp)) }
+                        } else null,
+                        onClick = {
+                            manager.selectDevice(device)
+                            outputMenuOpen = false
+                        },
                     )
                 }
             }

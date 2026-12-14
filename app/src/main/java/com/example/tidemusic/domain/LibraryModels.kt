@@ -27,6 +27,8 @@ data class Song(
     val isFavorite: Boolean,
     val folderId: Long?,
     val artworkUri: String?,
+    /** Page the track was downloaded from (YouTube etc.); empty when not a download. */
+    val sourceUrl: String = "",
 )
 
 fun SongEntity.toDomain(): Song = Song(
@@ -50,6 +52,7 @@ fun SongEntity.toDomain(): Song = Song(
     isFavorite = isFavorite,
     folderId = folderId,
     artworkUri = artworkUri,
+    sourceUrl = sourceUrl,
 )
 
 data class Album(

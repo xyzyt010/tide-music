@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build & Assemble APK
+    name: Build & Assemble APKs (standard + glass dock)
     runs-on: ubuntu-latest
 
     steps:
@@ -26,11 +26,20 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build with Gradle
-        run: ./gradlew assembleDebug --stacktrace
+      # Two installable APKs from the same codebase:
+      #  - standard: classic thin bottom bar
+      #  - glassDock: floating translucent 3D dock (Nuvio-style) instead of the thin bar
+      - name: Build standard + glassDock APKs
+        run: ./gradlew :app:assembleStandardDebug :app:assembleGlassDockDebug --stacktrace
 
-      - name: Upload Debug APK
+      - name: Upload standard APK (classic thin bar)
         uses: actions/upload-artifact@v4
         with:
-          name: tide-music-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: tide-music-standard-apk
+          path: app/build/outputs/apk/standard/debug/app-standard-debug.apk
+
+      - name: Upload glass-dock APK (floating dock)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tide-music-glass-dock-apk
+          path: app/build/outputs/apk/glassDock/debug/app-glassDock-debug.apk

@@ -25,7 +25,7 @@ import androidx.room.TypeConverters
         BookmarkEntity::class,
         DownloadTaskEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(EqBandGainsConverter::class)

@@ -234,6 +234,7 @@ class LibraryRepository constructor(
                 discNumber = s.discNumber,
                 folderId = s.folderId,
                 artworkUri = s.artworkUri,
+                sourceUrl = s.sourceUrl,
             )
         }
         val (_, albums, artists) = scanner.toEntities(tracksForEntities)
@@ -255,6 +256,9 @@ class LibraryRepository constructor(
                     isFavorite = ex.isFavorite,
                     playCount = ex.playCount,
                     lastPlayedTimestamp = ex.lastPlayedTimestamp,
+                    // Keep the recorded download source (YouTube link) across rescans;
+                    // a fresh scan never knows it, so the stored value must win.
+                    sourceUrl = ex.sourceUrl.ifBlank { s.sourceUrl },
                 )
             } else {
                 s
@@ -319,6 +323,34 @@ class LibraryRepository constructor(
 
     suspend fun updateTags(id: Long, title: String, artist: String, album: String) =
         songDao.updateTags(id, title, artist, album)
+
+    /**
+     * Records the page [url] a downloaded track came from, by song id or file path.
+     * The path form is what the downloaders use right after a rescan, before they
+     * reliably know the new song's id.
+     */
+    suspend fun setSongSourceUrl(id: Long, url: String) {
+        if (id > 0 && url.isNotBlank()) songDao.setSourceUrl(id, url)
+    }
+
+    suspend fun setSongSourceUrlByPath(path: String, url: String) {
+        if (path.isNotBlank() && url.isNotBlank()) songDao.setSourceUrlByPath(path, url)
+    }
+
+    /**
+     * One-time (idempotent) backfill for downloads made before source recording
+     * existed: copies each completed download task's source URL onto the song at
+     * its destination path, but only where the song has none yet. Newest task wins.
+     */
+    suspend fun backfillDownloadSourceUrls() = withContext(Dispatchers.IO) {
+        try {
+            for (task in downloadTaskDao.getCompletedWithPaths()) {
+                val path = task.destinationPath?.takeIf { it.isNotBlank() } ?: continue
+                if (task.sourceUrl.isBlank()) continue
+                songDao.setSourceUrlByPathIfBlank(path, task.sourceUrl)
+            }
+        } catch (_: Exception) {}
+    }
 
     // ── Albums / Artists ────────────────────────────────────────────────────────────
 

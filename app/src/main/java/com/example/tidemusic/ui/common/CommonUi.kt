@@ -757,7 +757,13 @@ fun ArtworkTile(song: Song, size: Dp, rounded: Dp = 6.dp) {
     }
 }
 
-/** Large player artwork: real cover art with adaptive aspect ratio display, or a rotating vinyl disc. */
+/**
+ * Large player artwork: always a 1:1 album-style square (any source photo is
+ * centre-cropped to fill the square), with NO border, outline, or shadow —
+ * just the image itself. Falls back to a rotating vinyl disc when a song has
+ * no artwork. The caller controls the square's size via [modifier]/[size];
+ * double-tap-to-open-full-view handling stays with the caller.
+ */
 @Composable
 fun PlayerArtwork(
     song: Song,
@@ -774,11 +780,10 @@ fun PlayerArtwork(
         )
     }
     var imageSuccess by remember(song.id) { mutableStateOf(false) }
-    var imageAspectRatio by remember(song.id) { mutableFloatStateOf(1f) }
 
     Box(
         modifier = modifier
-            .then(if (size != null) Modifier.size(size) else Modifier),
+            .then(if (size != null) Modifier.size(size) else Modifier.aspectRatio(1f)),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
@@ -786,22 +791,15 @@ fun PlayerArtwork(
             contentDescription = song.title,
             modifier = Modifier
                 .fillMaxSize()
-                .aspectRatio(imageAspectRatio)
                 .clip(RoundedCornerShape(16.dp)),
-            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             onState = { state ->
                 imageSuccess = state is coil3.compose.AsyncImagePainter.State.Success
-                if (state is coil3.compose.AsyncImagePainter.State.Success) {
-                    val intrinsic = state.painter.intrinsicSize
-                    if (intrinsic.width > 0f && intrinsic.height > 0f) {
-                        imageAspectRatio = intrinsic.width / intrinsic.height
-                    }
-                }
             },
         )
         if (!imageSuccess) {
             VinylDiscPlaceholder(
-                modifier = Modifier.size(240.dp),
+                modifier = Modifier.fillMaxSize(0.86f),
                 spinning = isPlaying,
             )
         }
@@ -905,6 +903,7 @@ fun mediaItemToSongDomain(item: MediaItem): Song {
         isFavorite = false,
         folderId = null,
         artworkUri = artwork,
+        sourceUrl = extras?.getString(com.example.tidemusic.playback.PlaybackController.EXTRA_SOURCE_URL).orEmpty(),
     )
 }
 

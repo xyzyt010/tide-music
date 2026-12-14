@@ -54,6 +54,9 @@ class PlaybackController constructor(
     private var isReplenishingDeck = false
     private var player: Player? = null
 
+    /** Audio-output routing (speaker / Bluetooth / wired / all-at-once) for the player screen. */
+    val audioOutputManager: AudioOutputManager by lazy { AudioOutputManager(context) }
+
     fun markAppUiLaunched() {
         taskRemovedByUser = false
         if (player?.isPlaying != true) {
@@ -286,6 +289,7 @@ class PlaybackController constructor(
             _isShuffleEnabledState.value = shouldShuffle
 
             p.addListener(listener)
+            try { audioOutputManager.attach(p) } catch (_: Exception) {}
             _currentPlayingSongId.value = p.currentMediaItem?.mediaId?.toLongOrNull()
             _isPlayingState.value = p.isPlaying
             val pending = pendingQueueAction
@@ -307,6 +311,7 @@ class PlaybackController constructor(
         try {
             player?.removeListener(listener)
         } catch (_: Exception) {}
+        try { audioOutputManager.detach() } catch (_: Exception) {}
         player = null
         _playerState.value = null
     }
@@ -323,6 +328,7 @@ class PlaybackController constructor(
             putLong(EXTRA_DATE_ADDED, song.dateAdded)
             putLong(EXTRA_DATE_MODIFIED, song.dateModified)
             putInt(EXTRA_PLAY_COUNT, song.playCount)
+            if (song.sourceUrl.isNotBlank()) putString(EXTRA_SOURCE_URL, song.sourceUrl)
             song.lastPlayedTimestamp?.let { putLong(EXTRA_LAST_PLAYED, it) }
         }
         // ALWAYS set a per-song artwork URI (tide-art:// scheme). It is resolved by
@@ -370,6 +376,7 @@ class PlaybackController constructor(
         const val EXTRA_PLAY_COUNT = "tide_play_count"
         const val EXTRA_LAST_PLAYED = "tide_last_played"
         const val EXTRA_ARTWORK_URI = "tide_artwork_uri"
+        const val EXTRA_SOURCE_URL = "tide_source_url"
     }
 
     fun setQueue(songs: List<Song>, startIndex: Int = 0) {

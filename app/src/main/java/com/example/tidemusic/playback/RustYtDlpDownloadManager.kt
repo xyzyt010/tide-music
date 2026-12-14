@@ -186,7 +186,7 @@ class RustYtDlpDownloadManager(
                 try {
                     libraryRepository.ensureYtDlpPlaylist()
                     libraryRepository.rescanIncremental()
-                    addPathToYtDlpPlaylist(publicAudio.absolutePath)
+                    addPathToYtDlpPlaylist(publicAudio.absolutePath, url)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed rescan/playlist (Rust)", e)
                 }
@@ -199,7 +199,7 @@ class RustYtDlpDownloadManager(
                         scope.launch {
                             try {
                                 libraryRepository.rescanIncremental()
-                                for (path in scanPaths) addPathToYtDlpPlaylist(path)
+                                for (path in scanPaths) addPathToYtDlpPlaylist(path, url)
                             } catch (_: Exception) {}
                         }
                     }
@@ -235,10 +235,14 @@ class RustYtDlpDownloadManager(
         }
     }
 
-    private suspend fun addPathToYtDlpPlaylist(path: String) {
+    private suspend fun addPathToYtDlpPlaylist(path: String, sourceUrl: String = "") {
         try {
+            if (sourceUrl.isNotBlank()) libraryRepository.setSongSourceUrlByPath(path, sourceUrl)
             val song = libraryRepository.findSongByFilePath(path)
-            if (song != null) libraryRepository.addSongToYtDlpPlaylist(song.id)
+            if (song != null) {
+                libraryRepository.addSongToYtDlpPlaylist(song.id)
+                if (sourceUrl.isNotBlank()) libraryRepository.setSongSourceUrl(song.id, sourceUrl)
+            }
             else Log.w(TAG, "Song not yet in library for path=$path")
         } catch (e: Exception) {
             Log.e(TAG, "Failed adding to yt-dlp playlist", e)

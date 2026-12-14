@@ -8,6 +8,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.example.tidemusic.di.ServiceLocator
 import com.example.tidemusic.playback.SongArtworkCache
+import kotlinx.coroutines.launch
 import com.example.tidemusic.util.AudioArtworkFetcher
 import com.example.tidemusic.util.SongArtworkKeyer
 
@@ -39,6 +40,14 @@ class TideMusicApp : Application(), SingletonImageLoader.Factory {
         instance = this
         super.onCreate()
         ServiceLocator.init(this)
+
+        // Backfill "Open on YouTube" source links for downloads made before the
+        // source URL was recorded on songs (from the download-task history).
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                ServiceLocator.repository.backfillDownloadSourceUrls()
+            } catch (_: Exception) {}
+        }
 
         // IPv4 hardcoded network preference — set early, at app startup, so any auxiliary
         // networking (eg. artwork fetch, metadata revive) stays on IPv4 alongside the

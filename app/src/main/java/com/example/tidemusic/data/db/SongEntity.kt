@@ -45,4 +45,11 @@ data class SongEntity(
     @ColumnInfo(name = "is_favorite") val isFavorite: Boolean = false,
     @ColumnInfo(name = "folder_id") val folderId: Long? = null,
     @ColumnInfo(name = "artwork_uri") val artworkUri: String? = null,
+    /**
+     * Original page this track was downloaded from (e.g. the YouTube watch URL),
+     * recorded at download time so the app can show an "Open on YouTube" button
+     * for downloaded songs. Empty for songs that were already on the device.
+     * Kept across rescans by LibraryRepository.preserveSongMetadata.
+     */
+    @ColumnInfo(name = "source_url") val sourceUrl: String = "",
 )

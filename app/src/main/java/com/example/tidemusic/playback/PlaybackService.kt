@@ -654,7 +654,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         val shuffleIntent = buildActionIntent(ACTION_TOGGLE_SHUFFLE)
 
         val playPauseIcon = if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
-        val favIcon = if (isCurrentSongFavorite) R.drawable.ic_notif_favorite_filled else R.drawable.ic_notif_favorite_border
+        val favIcon = if (isCurrentSongFavorite) R.drawable.ic_notif_like_filled else R.drawable.ic_notif_like_outline
 
         val mediaStyle = MediaStyle()
             .setMediaSession(mediaSession.sessionToken)

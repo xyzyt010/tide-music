@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.spring
@@ -71,7 +72,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.tidemusic.ui.common.mediaItemToSongDomain
 import androidx.compose.material.icons.rounded.LightMode
@@ -219,11 +224,171 @@ fun AppShell(initialDeepLink: String? = null) {
                         val miniPlayerEnabledPref by ServiceLocator.settingsManager.isMiniPlayerEnabled.collectAsState()
                         val hasMiniPlayer = currentMediaItem != null && miniPlayerEnabledPref
                         if (hasMiniPlayer) {
-                            com.example.tidemusic.ui.common.MiniPlayerBar(
-                                onClick = { isPlayerExpanded = true }
-                            )
+                            if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
+                                // Dock build: mini player floats as a rounded card
+                                // above the glass dock instead of a full-width strip.
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                        .clip(RoundedCornerShape(26.dp))
+                                ) {
+                                    com.example.tidemusic.ui.common.MiniPlayerBar(
+                                        onClick = { isPlayerExpanded = true }
+                                    )
+                                }
+                            } else {
+                                com.example.tidemusic.ui.common.MiniPlayerBar(
+                                    onClick = { isPlayerExpanded = true }
+                                )
+                            }
                         }
 
+                        if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
+                            // ── Glass dock (glassDock flavour only) ──────────────────
+                            // Floating, translucent, 3D-lifted pill dock (inspired by
+                            // Nuvio's floating navigation bar, made a little more
+                            // translucent): soft shadow + glass edge, and every
+                            // destination sits in its own cell inside the dock with
+                            // an icon + readable label. The selected cell gets a
+                            // tinted pill highlight. No full-width strip/divider.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .shadow(
+                                            elevation = 18.dp,
+                                            shape = RoundedCornerShape(34.dp),
+                                            ambientColor = Color.Black.copy(alpha = 0.35f),
+                                            spotColor = Color.Black.copy(alpha = 0.45f),
+                                        )
+                                        .clip(RoundedCornerShape(34.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    TideColors.surfaceElevated.copy(alpha = 0.72f),
+                                                    TideColors.surface.copy(alpha = 0.55f),
+                                                )
+                                            )
+                                        )
+                                        .border(1.dp, TideColors.textPrimary.copy(alpha = 0.14f), RoundedCornerShape(34.dp))
+                                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    // Thin top glass highlight for the 3D edge.
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp)
+                                            .height(1.dp)
+                                            .background(TideColors.textPrimary.copy(alpha = 0.16f))
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        sections.forEachIndexed { index, navKey ->
+                                            val selected = pagerState.currentPage == index
+                                            val icon = when (navKey) {
+                                                Queue -> Icons.Rounded.QueueMusic
+                                                Playlists -> Icons.Rounded.PlaylistPlay
+                                                Search -> Icons.Rounded.Search
+                                                Download -> Icons.Rounded.Download
+                                                else -> Icons.Rounded.QueueMusic
+                                            }
+                                            val label = when (navKey) {
+                                                Queue -> "Queue"
+                                                Playlists -> "Playlists"
+                                                Search -> "Search"
+                                                Download -> "Download"
+                                                else -> ""
+                                            }
+                                            val cellBg by animateColorAsState(
+                                                targetValue = if (selected) TideColors.accent.copy(alpha = 0.20f) else Color.Transparent,
+                                                animationSpec = tween(220),
+                                                label = "dockCellBg",
+                                            )
+                                            val cellTint by animateColorAsState(
+                                                targetValue = if (selected) TideColors.accent else TideColors.textSecondary,
+                                                animationSpec = tween(220),
+                                                label = "dockCellTint",
+                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(24.dp))
+                                                    .background(cellBg)
+                                                    .clickable { scope.launch { pagerState.animateScrollToPage(index) } }
+                                                    .padding(vertical = 8.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = label,
+                                                    tint = cellTint,
+                                                    modifier = Modifier.size(25.dp),
+                                                )
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = label,
+                                                    color = cellTint,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+
+                                        // "More" cell — same menu as the thin bar.
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(24.dp))
+                                                    .clickable { menuOpen = true }
+                                                    .padding(vertical = 8.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "More",
+                                                    tint = TideColors.textSecondary,
+                                                    modifier = Modifier.size(25.dp),
+                                                )
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = "More",
+                                                    color = TideColors.textSecondary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            BottomMoreDropdownMenu(
+                                                expanded = menuOpen,
+                                                onDismiss = { menuOpen = false },
+                                                isDarkMode = isDarkMode,
+                                                onPush = { dest -> menuOpen = false; backStack.add(dest) },
+                                                onToggleDarkMode = {
+                                                    menuOpen = false
+                                                    ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
+                                                },
+                                                onScanLibrary = {
+                                                    menuOpen = false
+                                                    scope.launch(Dispatchers.IO) {
+                                                        try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         val bottomBarDividerColor = TideColors.textSecondary.copy(alpha = 0.18f)
                         val bottomBarBackground = TideColors.surface.copy(alpha = 0.96f)
 
@@ -316,78 +481,26 @@ fun AppShell(initialDeepLink: String? = null) {
                                         )
                                         Spacer(Modifier.height(5.dp))
                                     }
-                                    DropdownMenu(
+                                    BottomMoreDropdownMenu(
                                         expanded = menuOpen,
-                                        onDismissRequest = { menuOpen = false },
-                                        containerColor = TideColors.surfaceElevated,
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Albums", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Album, null, tint = TideColors.textSecondary) },
-                                            onClick = {
-                                                menuOpen = false
-                                                backStack.add(Albums)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Artists", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Person, null, tint = TideColors.textSecondary) },
-                                            onClick = {
-                                                menuOpen = false
-                                                backStack.add(Artists)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Folders", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = TideColors.textSecondary) },
-                                            onClick = {
-                                                menuOpen = false
-                                                backStack.add(Folders)
-                                            },
-                                        )
-                                        HorizontalDivider(color = TideColors.outline)
-                                        DropdownMenuItem(
-                                            text = { Text(if (isDarkMode) "Light Theme" else "Dark Theme", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, null, tint = TideColors.textSecondary) },
-                                            onClick = {
-                                                menuOpen = false
-                                                ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Equalizer", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Equalizer, null, tint = TideColors.textSecondary) },
-                                            onClick = { menuOpen = false; backStack.add(EqualizerNavKey) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Scan Library", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = TideColors.textSecondary) },
-                                            onClick = {
-                                                menuOpen = false
-                                                scope.launch(Dispatchers.IO) {
-                                                    try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
-                                                }
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Settings", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Settings, null, tint = TideColors.textSecondary) },
-                                            onClick = { menuOpen = false; backStack.add(SettingsNavKey) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Help & Info", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Info, null, tint = TideColors.textSecondary) },
-                                            onClick = { menuOpen = false; backStack.add(HelpInfo) },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Sleep Timer", color = TideColors.textPrimary) },
-                                            leadingIcon = { Icon(Icons.Rounded.Timer, null, tint = TideColors.textSecondary) },
-                                            onClick = { menuOpen = false; backStack.add(SleepTimer) },
-                                        )
-                                    }
+                                        onDismiss = { menuOpen = false },
+                                        isDarkMode = isDarkMode,
+                                        onPush = { dest -> menuOpen = false; backStack.add(dest) },
+                                        onToggleDarkMode = {
+                                            menuOpen = false
+                                            ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
+                                        },
+                                        onScanLibrary = {
+                                            menuOpen = false
+                                            scope.launch(Dispatchers.IO) {
+                                                try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
+                        } // end thin bottom bar (standard flavour)
                     }
                 }
             }
@@ -585,5 +698,73 @@ private fun ShellContents(
                 }
             }
         }
+    }
+}
+
+/**
+ * The shared "More" dropdown used by BOTH bottom bars (classic thin bar in the
+ * standard flavour and the floating glass dock in the glassDock flavour), so
+ * the two APKs differ only in their bottom dock, never in navigation targets.
+ */
+@Composable
+private fun BottomMoreDropdownMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isDarkMode: Boolean,
+    onPush: (NavKey) -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onScanLibrary: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = TideColors.surfaceElevated,
+    ) {
+        DropdownMenuItem(
+            text = { Text("Albums", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Album, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(Albums) },
+        )
+        DropdownMenuItem(
+            text = { Text("Artists", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Person, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(Artists) },
+        )
+        DropdownMenuItem(
+            text = { Text("Folders", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(Folders) },
+        )
+        HorizontalDivider(color = TideColors.outline)
+        DropdownMenuItem(
+            text = { Text(if (isDarkMode) "Light Theme" else "Dark Theme", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(if (isDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, null, tint = TideColors.textSecondary) },
+            onClick = onToggleDarkMode,
+        )
+        DropdownMenuItem(
+            text = { Text("Equalizer", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Equalizer, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(EqualizerNavKey) },
+        )
+        DropdownMenuItem(
+            text = { Text("Scan Library", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = TideColors.textSecondary) },
+            onClick = onScanLibrary,
+        )
+        DropdownMenuItem(
+            text = { Text("Settings", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Settings, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(SettingsNavKey) },
+        )
+        DropdownMenuItem(
+            text = { Text("Help & Info", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Info, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(HelpInfo) },
+        )
+        DropdownMenuItem(
+            text = { Text("Sleep Timer", color = TideColors.textPrimary) },
+            leadingIcon = { Icon(Icons.Rounded.Timer, null, tint = TideColors.textSecondary) },
+            onClick = { onPush(SleepTimer) },
+        )
     }
 }
