@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
@@ -22,8 +23,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -226,15 +229,25 @@ fun AppShell(initialDeepLink: String? = null) {
                         if (hasMiniPlayer) {
                             if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
                                 // Dock build: mini player floats as a rounded card
-                                // above the glass dock instead of a full-width strip.
+                                // directly above the glass dock, aligned to the same
+                                // centred max-400dp column (28dp side margins) so the
+                                // whole bottom stack reads as one seamless unit.
                                 Box(
                                     modifier = Modifier
-                                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                                        .clip(RoundedCornerShape(26.dp))
+                                        .fillMaxWidth()
+                                        .padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 2.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    com.example.tidemusic.ui.common.MiniPlayerBar(
-                                        onClick = { isPlayerExpanded = true }
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = 400.dp)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(26.dp))
+                                    ) {
+                                        com.example.tidemusic.ui.common.MiniPlayerBar(
+                                            onClick = { isPlayerExpanded = true }
+                                        )
+                                    }
                                 }
                             } else {
                                 com.example.tidemusic.ui.common.MiniPlayerBar(
@@ -244,51 +257,57 @@ fun AppShell(initialDeepLink: String? = null) {
                         }
 
                         if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
-                            // ── Glass dock (glassDock flavour only) ──────────────────
-                            // Floating, translucent, 3D-lifted pill dock (inspired by
-                            // Nuvio's floating navigation bar, made a little more
-                            // translucent): soft shadow + glass edge, and every
-                            // destination sits in its own cell inside the dock with
-                            // an icon + readable label. The selected cell gets a
-                            // tinted pill highlight. No full-width strip/divider.
+                            // ── Glass dock (glassDock flavour only), rebuilt to
+                            // Nuvio's floating-bar proportions ─────────────────────
+                            // Small, seamless, borderless: a centred translucent
+                            // glass pill (max 400dp wide, 28dp side margins, 56dp
+                            // tall, sitting just 6dp above the navigation-bar
+                            // inset so it rests on the bottom chin). No shadow
+                            // bezel and no full border — only a 0.75dp hairline
+                            // glass edge fading from the top, like Nuvio's glass
+                            // surface. The selected destination expands into a
+                            // tinted pill (spring-animated inset + colour); items
+                            // carry a tiny label under the icon (10sp), muted
+                            // when inactive.
+                            val dockGlassFill = TideColors.surfaceElevated.copy(alpha = 0.62f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                                    .padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
+                                contentAlignment = Alignment.BottomCenter,
                             ) {
-                                Column(
+                                Box(
                                     modifier = Modifier
+                                        .widthIn(max = 400.dp)
                                         .fillMaxWidth()
-                                        .shadow(
-                                            elevation = 18.dp,
-                                            shape = RoundedCornerShape(34.dp),
-                                            ambientColor = Color.Black.copy(alpha = 0.35f),
-                                            spotColor = Color.Black.copy(alpha = 0.45f),
-                                        )
-                                        .clip(RoundedCornerShape(34.dp))
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    TideColors.surfaceElevated.copy(alpha = 0.72f),
-                                                    TideColors.surface.copy(alpha = 0.55f),
-                                                )
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .drawBehind {
+                                            val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+                                            drawRoundRect(
+                                                color = dockGlassFill,
+                                                cornerRadius = corner,
                                             )
-                                        )
-                                        .border(1.dp, TideColors.textPrimary.copy(alpha = 0.14f), RoundedCornerShape(34.dp))
-                                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                                            val edgeW = 0.75.dp.toPx()
+                                            drawRoundRect(
+                                                brush = Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.White.copy(alpha = 0.20f),
+                                                        Color.Transparent,
+                                                    )
+                                                ),
+                                                topLeft = Offset(edgeW / 2f, edgeW / 2f),
+                                                size = androidx.compose.ui.geometry.Size(size.width - edgeW, size.height - edgeW),
+                                                cornerRadius = corner,
+                                                style = androidx.compose.ui.graphics.drawscope.Stroke(edgeW),
+                                            )
+                                        },
                                 ) {
-                                    // Thin top glass highlight for the 3D edge.
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp)
-                                            .height(1.dp)
-                                            .background(TideColors.textPrimary.copy(alpha = 0.16f))
-                                    )
-                                    Spacer(Modifier.height(6.dp))
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -309,7 +328,7 @@ fun AppShell(initialDeepLink: String? = null) {
                                                 else -> ""
                                             }
                                             val cellBg by animateColorAsState(
-                                                targetValue = if (selected) TideColors.accent.copy(alpha = 0.20f) else Color.Transparent,
+                                                targetValue = if (selected) TideColors.accent.copy(alpha = 0.18f) else Color.Transparent,
                                                 animationSpec = tween(220),
                                                 label = "dockCellBg",
                                             )
@@ -318,26 +337,35 @@ fun AppShell(initialDeepLink: String? = null) {
                                                 animationSpec = tween(220),
                                                 label = "dockCellTint",
                                             )
+                                            // Selected cell's pill expands (inset
+                                            // collapses) with a soft spring.
+                                            val cellInset by animateDpAsState(
+                                                targetValue = if (selected) 0.dp else 3.dp,
+                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                label = "dockCellInset",
+                                            )
                                             Column(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(24.dp))
+                                                    .fillMaxHeight()
+                                                    .padding(horizontal = cellInset, vertical = cellInset)
+                                                    .clip(RoundedCornerShape(50))
                                                     .background(cellBg)
-                                                    .clickable { scope.launch { pagerState.animateScrollToPage(index) } }
-                                                    .padding(vertical = 8.dp),
+                                                    .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
                                                 horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
                                             ) {
                                                 Icon(
                                                     imageVector = icon,
                                                     contentDescription = label,
                                                     tint = cellTint,
-                                                    modifier = Modifier.size(25.dp),
+                                                    modifier = Modifier.size(24.dp),
                                                 )
-                                                Spacer(Modifier.height(3.dp))
+                                                Spacer(Modifier.height(1.dp))
                                                 Text(
                                                     text = label,
                                                     color = cellTint,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 10.sp,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                     maxLines = 1,
                                                 )
@@ -345,26 +373,30 @@ fun AppShell(initialDeepLink: String? = null) {
                                         }
 
                                         // "More" cell — same menu as the thin bar.
-                                        Box(modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                        ) {
                                             Column(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(24.dp))
-                                                    .clickable { menuOpen = true }
-                                                    .padding(vertical = 8.dp),
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(50))
+                                                    .clickable { menuOpen = true },
                                                 horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.MoreVert,
                                                     contentDescription = "More",
                                                     tint = TideColors.textSecondary,
-                                                    modifier = Modifier.size(25.dp),
+                                                    modifier = Modifier.size(24.dp),
                                                 )
-                                                Spacer(Modifier.height(3.dp))
+                                                Spacer(Modifier.height(1.dp))
                                                 Text(
                                                     text = "More",
                                                     color = TideColors.textSecondary,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 10.sp,
                                                     maxLines = 1,
                                                 )
                                             }

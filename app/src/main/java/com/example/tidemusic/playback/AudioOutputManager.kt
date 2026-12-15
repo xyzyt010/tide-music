@@ -7,21 +7,11 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import androidx.media3.common.AudioAttributes as Media3AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /** One selectable/system output (speaker, a Bluetooth headset, wired/USB audio, …). */
 data class AudioOutputDevice(
@@ -40,12 +30,13 @@ enum class AudioOutputMode {
     /** Force the one chosen output, even when another (e.g. Bluetooth) is connected. */
     DEVICE,
 
-    /**
-     * Play the same song on every connected output at once: the main player is routed
-     * to the phone speaker (or auto) and a synced duplicate player is routed to each
-     * other connected device (Bluetooth / wired / USB).
-     */
-    ALL,
+    // NOTE: there is deliberately no "all devices at once" mode. Android routes a
+    // single audio stream to exactly ONE output sink, and the OS audio policy
+    // mutes the speaker while Bluetooth A2DP is active (and vice versa). Playing
+    // the same stream to speaker + Bluetooth simultaneously is only possible with
+    // OEM/root dual-audio support, not from a normal app — an earlier duplicate-
+    // player attempt just produced the same track twice through one speaker.
+    // Honest behaviour: one output at a time, chosen by the user in the dropdown.
 }
 
 /** Current output choice shown by the player-screen dropdown. */
@@ -58,22 +49,17 @@ data class AudioOutputSelection(
 /**
  * Owns audio-output routing for the (single) ExoPlayer in PlaybackService.
  *
- * - [AudioOutputMode.DEVICE] uses Media3's preferred-device routing, so the user can
- *   pick the speaker (or a Bluetooth set, or wired/USB) explicitly.
- * - [AudioOutputMode.ALL] cannot be done by one player — Android routes one stream to
- *   one device — so this manager runs one extra, silent-main-duplicate ExoPlayer per
- *   additional connected device, kept in sync (same item/position/play state) with the
- *   main player. Duplicates never take audio focus and are released as soon as the
- *   mode is left or their device disconnects.
+ * Single-device selection uses Media3's preferred-device routing, so the user can
+ * pick the speaker (or a Bluetooth set, or wired/USB) explicitly — including forcing
+ * the speaker while Bluetooth is connected.
  *
  * Every routing call is defensive: if the platform refuses a device, playback simply
- * stays on the main player instead of breaking.
+ * stays on the system-default route instead of breaking.
  */
 class AudioOutputManager(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _devices = MutableStateFlow<List<AudioOutputDevice>>(emptyList())
     val devices: StateFlow<List<AudioOutputDevice>> = _devices.asStateFlow()
@@ -85,32 +71,6 @@ class AudioOutputManager(private val context: Context) {
     private val deviceInfos = LinkedHashMap<String, AudioDeviceInfo>()
 
     private var mainPlayer: Player? = null
-    private val duplicates = LinkedHashMap<String, ExoPlayer>()
-    private var syncJob: Job? = null
-
-    private val mainListener = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-            // In ALL mode a track may be the first thing played after selecting it
-            // (no item existed when the duplicates were first built) — rebuild then.
-            if (_selection.value.mode == AudioOutputMode.ALL) applyAllRouting() else syncDuplicatesNow()
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            duplicates.values.forEach { dup ->
-                try { dup.playWhenReady = playWhenReady } catch (_: Exception) {}
-            }
-        }
-
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            duplicates.values.forEach { dup ->
-                try {
-                    if ((mainPlayer?.playWhenReady == true) != dup.playWhenReady) {
-                        dup.playWhenReady = mainPlayer?.playWhenReady == true
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-    }
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -142,18 +102,13 @@ class AudioOutputManager(private val context: Context) {
     /** Called by PlaybackController when the service player is created/replaced. */
     fun attach(player: Player) {
         if (mainPlayer === player) return
-        mainPlayer?.removeListener(mainListener)
-        releaseDuplicates()
         mainPlayer = player
-        try { player.addListener(mainListener) } catch (_: Exception) {}
         refreshDevices(reapply = true)
     }
 
     /** Called when the service player goes away. Selection is kept for the next player. */
     fun detach() {
-        try { mainPlayer?.removeListener(mainListener) } catch (_: Exception) {}
         mainPlayer = null
-        releaseDuplicates()
     }
 
     // ── Public selection API (used by the player screen dropdown) ──────────────
@@ -162,16 +117,6 @@ class AudioOutputManager(private val context: Context) {
 
     fun selectDevice(device: AudioOutputDevice) =
         applySelection(AudioOutputSelection(AudioOutputMode.DEVICE, device.key, device.label))
-
-    fun selectAllDevices() =
-        applySelection(AudioOutputSelection(AudioOutputMode.ALL, null, "All devices"))
-
-    /** Effective one-line label for the dropdown chip. */
-    fun chipLabel(): String = when (_selection.value.mode) {
-        AudioOutputMode.AUTO -> "Auto"
-        AudioOutputMode.ALL -> "All devices"
-        AudioOutputMode.DEVICE -> _selection.value.label
-    }
 
     // ── Volume helpers (STREAM_MUSIC, i.e. what hardware keys control) ────────
 
@@ -211,7 +156,6 @@ class AudioOutputManager(private val context: Context) {
                     routeMainTo(deviceInfos[sel.deviceKey])
                 }
             }
-            AudioOutputMode.ALL -> if (reapply) applyAllRouting()
             AudioOutputMode.AUTO -> if (reapply) routeMainTo(null)
         }
     }
@@ -244,9 +188,8 @@ class AudioOutputManager(private val context: Context) {
                 val dedupe = listOf(address.lowercase(), name.lowercase())
                     .firstOrNull { it.isNotBlank() } ?: "type-${info.type}"
                 // Bluetooth A2DP + BLE reports of the same headset share address/name:
-                // keep the first (A2DP sorts first in the platform list order we keep).
+                // keep only the first report so the dropdown lists each device once.
                 if (!seen.add("${info.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}|$dedupe")) return@mapNotNull null
-                // Also collapse A2DP/BLE twins by preferring to keep both types out of the list twice:
                 val isBt = info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                     info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                     info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
@@ -289,16 +232,8 @@ class AudioOutputManager(private val context: Context) {
             .putString(KEY_LABEL, sel.label)
             .apply()
         when (sel.mode) {
-            AudioOutputMode.AUTO -> {
-                releaseDuplicates()
-                routeMainTo(null)
-            }
-            AudioOutputMode.DEVICE -> {
-                releaseDuplicates()
-                val info = sel.deviceKey?.let { deviceInfos[it] }
-                routeMainTo(info)
-            }
-            AudioOutputMode.ALL -> applyAllRouting()
+            AudioOutputMode.AUTO -> routeMainTo(null)
+            AudioOutputMode.DEVICE -> routeMainTo(sel.deviceKey?.let { deviceInfos[it] })
         }
     }
 
@@ -313,113 +248,11 @@ class AudioOutputManager(private val context: Context) {
         }
     }
 
-    private fun applyAllRouting() {
-        val main = mainPlayer ?: return
-        val speaker = deviceInfos.values.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        routeMainTo(speaker)
-
-        val wanted = deviceInfos.values.filter { it.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        val wantedKeys = wanted.map { keyFor(it) }.toSet()
-
-        // Release duplicates whose device is gone / no longer wanted.
-        duplicates.keys.filter { it !in wantedKeys }.forEach { key ->
-            try { duplicates.remove(key)?.release() } catch (_: Exception) {}
-        }
-        wanted.forEach { info ->
-            val key = keyFor(info)
-            val existing = duplicates[key]
-            if (existing == null) {
-                createDuplicate(key, info, main)?.let { duplicates[key] = it }
-            } else {
-                try { existing.setPreferredAudioDevice(info) } catch (_: Exception) {}
-            }
-        }
-        startSyncLoop()
-        syncDuplicatesNow()
-    }
-
-    private fun keyFor(info: AudioDeviceInfo): String {
-        val name = info.productName?.toString()?.trim().orEmpty()
-        val address = runCatching { info.address }.getOrNull().orEmpty()
-        return "${info.type}:$address:$name"
-    }
-
-    private fun createDuplicate(key: String, info: AudioDeviceInfo, main: Player): ExoPlayer? {
-        val currentItem = try { main.currentMediaItem } catch (_: Exception) { null } ?: return null
-        return try {
-            val attrs = Media3AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build()
-            val dup = ExoPlayer.Builder(context)
-                .setAudioAttributes(attrs, false) // never fight the main player for focus
-                .setHandleAudioBecomingNoisy(false)
-                .build()
-            try { dup.setPreferredAudioDevice(info) } catch (_: Exception) {}
-            try { dup.playbackParameters = main.playbackParameters } catch (_: Exception) {}
-            try { dup.repeatMode = Player.REPEAT_MODE_OFF } catch (_: Exception) {}
-            val pos = try { main.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
-            dup.setMediaItem(currentItem, pos)
-            dup.prepare()
-            dup.playWhenReady = main.playWhenReady
-            Log.i(TAG, "Duplicate player created for ${info.productName} (key=$key)")
-            dup
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not create duplicate player for $key", e)
-            null
-        }
-    }
-
-    private fun startSyncLoop() {
-        if (syncJob?.isActive == true) return
-        syncJob = scope.launch {
-            while (isActive) {
-                delay(SYNC_INTERVAL_MS)
-                if (_selection.value.mode != AudioOutputMode.ALL || duplicates.isEmpty()) break
-                syncDuplicatesNow()
-            }
-            syncJob = null
-        }
-    }
-
-    private fun syncDuplicatesNow() {
-        val main = mainPlayer ?: return
-        if (duplicates.isEmpty()) return
-        val item = try { main.currentMediaItem } catch (_: Exception) { null } ?: return
-        val pos = try { main.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
-        val playWhenReady = try { main.playWhenReady } catch (_: Exception) { false }
-        duplicates.values.forEach { dup ->
-            try {
-                val dupItemId = dup.currentMediaItem?.mediaId
-                if (dupItemId != item.mediaId) {
-                    dup.setMediaItem(item, pos)
-                    dup.prepare()
-                } else if (abs(dup.currentPosition - pos) > DRIFT_TOLERANCE_MS) {
-                    dup.seekTo(pos)
-                }
-                if (dup.playWhenReady != playWhenReady) dup.playWhenReady = playWhenReady
-            } catch (_: Exception) {}
-        }
-    }
-
-    private fun releaseDuplicates() {
-        syncJob?.cancel()
-        syncJob = null
-        duplicates.values.forEach { try { it.release() } catch (_: Exception) {} }
-        duplicates.clear()
-    }
-
     companion object {
         private const val TAG = "AudioOutput"
         private const val PREFS_NAME = "tide_audio_output"
         private const val KEY_MODE = "mode"
         private const val KEY_DEVICE_KEY = "device_key"
         private const val KEY_LABEL = "label"
-        private const val SYNC_INTERVAL_MS = 300L
-        private const val DRIFT_TOLERANCE_MS = 600L
-
-        /** Unused-receiver constant kept for parity with C.USAGE_MEDIA naming in logs. */
-        @Suppress("unused")
-        private val usageMedia = C.USAGE_MEDIA
     }
 }

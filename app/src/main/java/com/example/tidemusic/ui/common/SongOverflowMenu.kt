@@ -241,7 +241,7 @@ fun SongOverflowMenu(
             Text(
                 text = if (isFavorite) "Liked" else "Not liked",
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (isFavorite) TideColors.accent else TideColors.textSecondary,
+                color = if (isFavorite) TideColors.textPrimary else TideColors.textSecondary,
                 modifier = Modifier.weight(1f),
             )
             IconButton(
@@ -260,7 +260,8 @@ fun SongOverflowMenu(
                 Icon(
                     imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                     contentDescription = if (isFavorite) "Liked" else "Like",
-                    tint = if (isFavorite) TideColors.accent else TideColors.textSecondary,
+                    // Filled like uses the contrast text colour, not the accent highlight.
+                    tint = if (isFavorite) TideColors.textPrimary else TideColors.textSecondary,
                 )
             }
         }

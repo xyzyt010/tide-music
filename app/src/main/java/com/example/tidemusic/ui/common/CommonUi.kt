@@ -304,29 +304,29 @@ fun TideScrubSlider(
 }
 
 /**
- * Animated sound playing equalizer bar graph (matches Spotify / reference screenshot).
- * High-performance, hardware-accelerated 7-bar visualizer that dances continuously while isPlaying is true,
- * and rests at neat varied levels when paused. Never skips frames or freezes.
- */
-/**
- * Silky-smooth, continuous 7-bar audio equalizer indicator.
- * Driven by Choreographer frame callbacks (withFrameNanos) with harmonic, continuous sine waves.
- * Never freezes, never jumps at cycle boundaries, and gracefully stays active during playback.
+ * Animated "now playing" equalizer bars: **5 thick pill-shaped bars** that rise
+ * and fall smoothly and slowly (each bar on its own ~2 s sine cycle with a phase
+ * offset, so the motion is a calm bidirectional wave — up *and* down — like the
+ * system dynamic-island indicator, never frantic). When paused the bars rest at
+ * fixed varied heights. Shown wherever the playing song is identified: song
+ * rows (queue/playlists/search/downloads) and beside the mini-player title.
  */
 @Composable
 fun PlayingEqualizerBars(
     modifier: Modifier = Modifier,
     color: Color = TideColors.accent,
     isPlaying: Boolean = true,
-    barCount: Int = 7,
-    barWidth: Dp = 1.8.dp,
-    barSpacing: Dp = 1.4.dp,
+    barCount: Int = 5,
+    barWidth: Dp = 2.6.dp,
+    barSpacing: Dp = 2.dp,
 ) {
     val totalWidth = (barWidth * barCount) + (barSpacing * (barCount - 1))
     val isForeground = rememberIsForeground()
     val animateBars = isPlaying && isForeground
 
-    val phase by produceState(initialValue = 0f, key1 = animateBars) {
+    // Elapsed milliseconds while playing; sine phase per bar gives smooth,
+    // slow, bidirectional rise-and-fall motion (no harmonics multiplication).
+    val elapsedMs by produceState(initialValue = 0f, key1 = animateBars) {
         if (!animateBars) {
             value = 0f
             return@produceState
@@ -334,18 +334,21 @@ fun PlayingEqualizerBars(
         val startTime = withFrameNanos { it }
         while (true) {
             withFrameNanos { frameTime ->
-                val elapsedMs = (frameTime - startTime) / 1_000_000f
-                value = (elapsedMs % 1200f) / 1200f
+                value = (frameTime - startTime) / 1_000_000f
             }
         }
     }
 
     val restingHeights = remember {
-        floatArrayOf(0.35f, 0.65f, 0.45f, 0.85f, 0.50f, 0.75f, 0.40f)
+        floatArrayOf(0.38f, 0.72f, 0.52f, 0.88f, 0.44f)
     }
-
-    val harmonics = remember {
-        intArrayOf(2, 3, 4, 3, 2, 4, 3)
+    // One gentle full up-down cycle per bar takes roughly two seconds, each
+    // bar slightly offset in period and phase from its neighbours.
+    val periodsMs = remember {
+        floatArrayOf(2300f, 1850f, 2600f, 2050f, 2450f)
+    }
+    val phaseOffsets = remember {
+        floatArrayOf(0f, 1.15f, 2.25f, 0.6f, 1.7f)
     }
 
     Canvas(
@@ -357,13 +360,16 @@ fun PlayingEqualizerBars(
         val cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
 
         var currentX = 0f
-        val currentPhase = phase
+        val elapsed = elapsedMs
         for (i in 0 until barCount) {
             val hFrac = if (isPlaying) {
-                val harmonic = harmonics[i % harmonics.size]
-                val offset = (i.toFloat() / barCount.toFloat()) * (2f * Math.PI.toFloat())
-                val sinVal = kotlin.math.sin((currentPhase * 2f * Math.PI.toFloat() * harmonic.toFloat()) + offset)
-                0.22f + 0.72f * ((sinVal + 1f) / 2f)
+                val period = periodsMs[i % periodsMs.size]
+                val offset = phaseOffsets[i % phaseOffsets.size]
+                val sinVal = kotlin.math.sin(
+                    (2f * Math.PI.toFloat() * elapsed / period) + offset
+                )
+                // Sine eases naturally in both directions (rise and fall).
+                0.20f + 0.80f * ((sinVal + 1f) / 2f)
             } else {
                 restingHeights[i % restingHeights.size]
             }
@@ -556,16 +562,26 @@ fun MiniPlayerBar(onClick: () -> Unit) {
                             .weight(1f)
                             .padding(start = 10.dp, end = 6.dp),
                     ) {
-                        Text(
-                            text = song.title.orUnknown(),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                            ),
-                            color = TideColors.textPrimary,
-                            maxLines = 1,
-                            modifier = Modifier.basicMarquee(),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            PlayingEqualizerBars(
+                                isPlaying = isPlaying,
+                                color = TideColors.accent,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                            Text(
+                                text = song.title.orUnknown(),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                ),
+                                color = TideColors.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false).basicMarquee(),
+                            )
+                        }
                         val cleanArtist = song.artist.orEmptyIfUnknown()
                         if (cleanArtist.isNotEmpty()) {
                             Text(

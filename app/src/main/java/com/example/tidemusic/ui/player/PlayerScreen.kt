@@ -82,7 +82,6 @@ import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
@@ -772,10 +771,13 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { viewModel.toggleFavorite(s.id, !isFavorite) }) {
+                        // Liked: filled thumbs-up in the contrast (primary text)
+                        // colour — deliberately NOT the accent/highlight colour.
+                        // Not liked: thin outlined thumbs-up.
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                             contentDescription = if (isFavorite) "Liked" else "Like",
-                            tint = if (isFavorite) TideColors.accent else TideColors.textPrimary.copy(alpha = 0.8f),
+                            tint = if (isFavorite) TideColors.textPrimary else TideColors.textPrimary.copy(alpha = 0.8f),
                         )
                     }
                     IconButton(
@@ -2015,10 +2017,124 @@ private fun outputIconFor(device: com.example.tidemusic.playback.AudioOutputDevi
 }
 
 /**
+ * Thin volume slider styled exactly like the playback seek bar below: a hairline
+ * track at rest that grows — slightly longer, thicker track and a larger thumb
+ * with a soft halo — while the finger is down, then settles back thin on release
+ * (spring-animated). No percentage readout.
+ */
+@Composable
+private fun PlayerVolumeThinSlider(
+    volume: Int,
+    volumeMax: Int,
+    onVolume: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentVolume by androidx.compose.runtime.rememberUpdatedState(volume)
+    var pressed by remember { mutableStateOf(false) }
+    val maxF = volumeMax.coerceAtLeast(1)
+    val fraction = (currentVolume.toFloat() / maxF.toFloat()).coerceIn(0f, 1f)
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (pressed) 5.dp else 2.5.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "volumeTrackHeight",
+    )
+    val thumbRadius by animateDpAsState(
+        targetValue = if (pressed) 8.5.dp else 6.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "volumeThumbRadius",
+    )
+    // At rest the track is drawn with end insets (visibly shorter); while pressed
+    // the insets collapse to zero so the slider grows slightly in length too.
+    val insetH by animateDpAsState(
+        targetValue = if (pressed) 0.dp else 10.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "volumeInset",
+    )
+
+    val onVolumeState by androidx.compose.runtime.rememberUpdatedState(onVolume)
+    Box(
+        modifier = modifier.height(30.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = insetH)
+                .pointerInput(maxF) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            pressed = true
+                            val v = ((offset.x / size.width.coerceAtLeast(1)) * maxF).toInt()
+                            onVolumeState(v.coerceIn(0, maxF))
+                        },
+                        onDragEnd = { pressed = false },
+                        onDragCancel = { pressed = false },
+                        onHorizontalDrag = { _, dragAmount ->
+                            val delta = (dragAmount / size.width.coerceAtLeast(1)) * maxF
+                            val next = (currentVolume + delta).toInt().coerceIn(0, maxF)
+                            onVolumeState(next)
+                        },
+                    )
+                }
+                .pointerInput(maxF) {
+                    detectTapGestures(
+                        onPress = { offset ->
+                            pressed = true
+                            val v = ((offset.x / size.width.coerceAtLeast(1)) * maxF).toInt()
+                            onVolumeState(v.coerceIn(0, maxF))
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { pressed = false },
+                    )
+                },
+        ) {
+            val trackActive = TideColors.textPrimary
+            val trackInactive = TideColors.textPrimary.copy(alpha = 0.25f)
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val trackY = size.height / 2f
+                val th = trackHeight.toPx()
+                val tr = thumbRadius.toPx()
+                val activeWidth = size.width * fraction
+                drawLine(
+                    color = trackInactive,
+                    start = androidx.compose.ui.geometry.Offset(0f, trackY),
+                    end = androidx.compose.ui.geometry.Offset(size.width, trackY),
+                    strokeWidth = th,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawLine(
+                    color = trackActive,
+                    start = androidx.compose.ui.geometry.Offset(0f, trackY),
+                    end = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                    strokeWidth = th,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                if (pressed) {
+                    drawCircle(
+                        color = trackActive.copy(alpha = 0.22f),
+                        radius = tr + 6.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                    )
+                }
+                drawCircle(
+                    color = trackActive,
+                    radius = tr,
+                    center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                )
+            }
+        }
+    }
+}
+
+/**
  * Top-of-player bar filling the previously empty space next to the collapse button:
- * a music-volume slider (synced with the hardware volume keys) and a small, discreet
- * but readable audio-output dropdown — Auto, one specific output (speaker even while
- * Bluetooth is connected, a Bluetooth set, wired/USB), or All connected devices.
+ * a thin music-volume slider (synced with the hardware volume keys) and a small,
+ * discreet but readable audio-output dropdown — Auto, or one specific output
+ * (speaker even while Bluetooth is connected, a Bluetooth set, wired/USB).
+ * Android can only route one stream to one output at a time, so no
+ * "all devices at once" option is offered.
  */
 @Composable
 private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
@@ -2061,7 +2177,6 @@ private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
     }
 
     val volumeFraction = if (volumeMax > 0) volume.toFloat() / volumeMax.toFloat() else 0f
-    val volumePercent = (volumeFraction * 100f).toInt().coerceIn(0, 100)
     val volumeIcon = when {
         volume <= 0 -> Icons.Rounded.VolumeOff
         volumeFraction < 0.5f -> Icons.Rounded.VolumeDown
@@ -2072,12 +2187,10 @@ private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
     val chipText = when (selection.mode) {
         com.example.tidemusic.playback.AudioOutputMode.AUTO ->
             effectiveDevice?.label?.takeIf { it.isNotBlank() } ?: "Auto"
-        com.example.tidemusic.playback.AudioOutputMode.ALL -> "All devices"
         com.example.tidemusic.playback.AudioOutputMode.DEVICE ->
             devices.firstOrNull { it.key == selection.deviceKey }?.label ?: selection.label
     }
     val chipIcon = when (selection.mode) {
-        com.example.tidemusic.playback.AudioOutputMode.ALL -> Icons.Rounded.Devices
         com.example.tidemusic.playback.AudioOutputMode.DEVICE ->
             devices.firstOrNull { it.key == selection.deviceKey }?.let { outputIconFor(it) } ?: Icons.Rounded.Speaker
         com.example.tidemusic.playback.AudioOutputMode.AUTO ->
@@ -2094,28 +2207,17 @@ private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
             tint = TideColors.textPrimary.copy(alpha = 0.75f),
             modifier = Modifier.size(18.dp),
         )
-        Slider(
-            value = volume.toFloat(),
-            onValueChange = { v ->
-                val next = v.toInt().coerceIn(0, volumeMax)
-                volume = next
-                manager.setMusicVolume(next)
+        PlayerVolumeThinSlider(
+            volume = volume,
+            volumeMax = volumeMax,
+            onVolume = { next ->
+                val clamped = next.coerceIn(0, volumeMax)
+                volume = clamped
+                manager.setMusicVolume(clamped)
             },
-            valueRange = 0f..volumeMax.toFloat().coerceAtLeast(1f),
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 4.dp),
-            colors = androidx.compose.material3.SliderDefaults.colors(
-                thumbColor = TideColors.textPrimary,
-                activeTrackColor = TideColors.textPrimary,
-                inactiveTrackColor = TideColors.textPrimary.copy(alpha = 0.25f),
-            ),
-        )
-        Text(
-            text = "$volumePercent%",
-            color = TideColors.textSecondary,
-            fontSize = 11.sp,
-            modifier = Modifier.width(32.dp),
+                .padding(horizontal = 6.dp),
         )
 
         // Discreet output dropdown chip.
@@ -2179,28 +2281,6 @@ private fun PlayerVolumeAndOutputBar(modifier: Modifier = Modifier) {
                     } else null,
                     onClick = {
                         manager.clearSelection()
-                        outputMenuOpen = false
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text("All connected devices", color = TideColors.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Same song on speaker + Bluetooth / wired together",
-                                color = TideColors.textSecondary,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Devices, null, tint = TideColors.textSecondary, modifier = Modifier.size(20.dp))
-                    },
-                    trailingIcon = if (selection.mode == com.example.tidemusic.playback.AudioOutputMode.ALL) {
-                        { Icon(Icons.Rounded.Check, null, tint = TideColors.accent, modifier = Modifier.size(18.dp)) }
-                    } else null,
-                    onClick = {
-                        manager.selectAllDevices()
                         outputMenuOpen = false
                     },
                 )
