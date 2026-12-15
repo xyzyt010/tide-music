@@ -297,6 +297,9 @@ fun SearchScreen(
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = searchListState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = if (com.example.tidemusic.BuildConfig.GLASS_DOCK) 96.dp else 0.dp
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScrollbar(searchListState)

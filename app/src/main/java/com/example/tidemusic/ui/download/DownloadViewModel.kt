@@ -89,6 +89,11 @@ class DownloadViewModel(
     }
 
     fun setEngine(value: String) {
+        // Slim builds: Rust is the only engine that exists here.
+        if (!com.example.tidemusic.BuildConfig.HAS_YTDLP) {
+            _engine.value = "rust"
+            return
+        }
         _engine.value = value
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try { com.example.tidemusic.di.ServiceLocator.settingsManager.setDownloaderEngine(value) }
@@ -121,10 +126,13 @@ class DownloadViewModel(
         // Two engines, same lazy contract: whichever is chosen loads only now.
         // Rust = YouTube audio-only fast path (falls back to yt-dlp by itself
         // for other sites / failures / lyrics); yt-dlp = full-feature path.
-        if (_engine.value == "rust" && rustDownloadManager != null) {
+        // Slim builds have no yt-dlp: Rust runs audio-only (lyrics requests are
+        // not routed to the missing yt-dlp; the UI explains how to get it).
+        val slimNoYtDlp = !com.example.tidemusic.BuildConfig.HAS_YTDLP
+        if ((_engine.value == "rust" || slimNoYtDlp) && rustDownloadManager != null) {
             rustDownloadManager.enqueueDownload(
                 url = _url.value.trim(),
-                downloadWithLyrics = _downloadWithLyrics.value,
+                downloadWithLyrics = if (slimNoYtDlp) false else _downloadWithLyrics.value,
                 qualityKbps = _qualityKbps.value,
             )
         } else {

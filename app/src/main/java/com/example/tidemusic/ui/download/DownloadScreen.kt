@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +97,8 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
     val qualityKbps by viewModel.qualityKbps.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val slimNoYtDlp = !com.example.tidemusic.BuildConfig.HAS_YTDLP
 
     var showSettingsMenu by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
@@ -166,10 +169,26 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                             }
                             CenteredMenuItem(
                                 icon = Icons.Rounded.Tune,
-                                label = "Engine: ${if (engine == "rust") "Rust (rusty_ytdl)" else "yt-dlp"}",
+                                label = if (slimNoYtDlp) {
+                                    "Engine: Rust (built-in · ready at startup)"
+                                } else {
+                                    "Engine: ${if (engine == "rust") "Rust (rusty_ytdl)" else "yt-dlp"}"
+                                },
                             ) {
                                 showSettingsMenu = false
                                 showEngineDialog = true
+                            }
+                            if (slimNoYtDlp) {
+                                CenteredMenuItem(
+                                    icon = Icons.Rounded.Download,
+                                    label = "Get yt-dlp (full build)",
+                                ) {
+                                    showSettingsMenu = false
+                                    com.example.tidemusic.util.SourceUrlHelper.open(
+                                        context,
+                                        "https://github.com/xyzyt010/tide-music/releases/latest",
+                                    )
+                                }
                             }
                             CenteredMenuItem(
                                 icon = if (downloadWithLyrics) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -235,17 +254,37 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
             onDismiss = { showEngineDialog = false },
             title = "Select Downloader Engine",
         ) {
-            val engines = listOf(
-                "yt-dlp" to "yt-dlp (Default · Full features + lyrics)",
-                "rust" to "Rust (rusty_ytdl · YouTube audio-only fast path)",
-            )
-            engines.forEach { (engId, label) ->
+            if (slimNoYtDlp) {
+                // Slim build: only the built-in Rust engine exists here.
                 CenteredMenuItem(
-                    icon = if (engine == engId) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                    label = label,
+                    icon = Icons.Rounded.RadioButtonChecked,
+                    label = "Rust (built-in · YouTube audio, ready at startup)",
                 ) {
-                    viewModel.setEngine(engId)
                     showEngineDialog = false
+                }
+                CenteredMenuItem(
+                    icon = Icons.Rounded.Download,
+                    label = "Get yt-dlp (download full build manually)",
+                ) {
+                    showEngineDialog = false
+                    com.example.tidemusic.util.SourceUrlHelper.open(
+                        context,
+                        "https://github.com/xyzyt010/tide-music/releases/latest",
+                    )
+                }
+            } else {
+                val engines = listOf(
+                    "yt-dlp" to "yt-dlp (Default · Full features + lyrics)",
+                    "rust" to "Rust (rusty_ytdl · YouTube audio-only fast path)",
+                )
+                engines.forEach { (engId, label) ->
+                    CenteredMenuItem(
+                        icon = if (engine == engId) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                        label = label,
+                    ) {
+                        viewModel.setEngine(engId)
+                        showEngineDialog = false
+                    }
                 }
             }
         }
@@ -268,12 +307,31 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
-                    .clickable { viewModel.setDownloadWithLyrics(!downloadWithLyrics) },
+                    .clickable {
+                        if (slimNoYtDlp) {
+                            // Slim: synced-lyrics download needs the yt-dlp engine.
+                            com.example.tidemusic.util.SourceUrlHelper.open(
+                                context,
+                                "https://github.com/xyzyt010/tide-music/releases/latest",
+                            )
+                        } else {
+                            viewModel.setDownloadWithLyrics(!downloadWithLyrics)
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(
-                    checked = downloadWithLyrics,
-                    onCheckedChange = { viewModel.setDownloadWithLyrics(it) },
+                    checked = if (slimNoYtDlp) false else downloadWithLyrics,
+                    onCheckedChange = { v ->
+                        if (slimNoYtDlp) {
+                            com.example.tidemusic.util.SourceUrlHelper.open(
+                                context,
+                                "https://github.com/xyzyt010/tide-music/releases/latest",
+                            )
+                        } else {
+                            viewModel.setDownloadWithLyrics(v)
+                        }
+                    },
                     colors = CheckboxDefaults.colors(
                         checkedColor = TideColors.accent,
                         checkmarkColor = Color.Black,
@@ -281,7 +339,11 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "Download with synchronized lyrics (.lrc)",
+                    text = if (slimNoYtDlp) {
+                        "Synced lyrics (.lrc) — needs full yt-dlp build (tap to get it)"
+                    } else {
+                        "Download with synchronized lyrics (.lrc)"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TideColors.textPrimary,
                 )
@@ -327,7 +389,12 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 }
             }
 
-            LazyColumn(Modifier.fillMaxSize().padding(top = 16.dp)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(top = 16.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = if (com.example.tidemusic.BuildConfig.GLASS_DOCK) 96.dp else 0.dp
+                ),
+            ) {
                 if (activeTasks.isNotEmpty()) {
                     item {
                         Text(

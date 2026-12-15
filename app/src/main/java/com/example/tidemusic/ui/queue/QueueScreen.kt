@@ -273,6 +273,11 @@ fun QueueScreen(onBack: () -> Unit) {
             } else {
                 LazyColumn(
                     state = listState,
+                    // Glass-dock flavour: extra bottom clearance so the last row
+                    // can scroll clear above the floating dock island.
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = if (com.example.tidemusic.BuildConfig.GLASS_DOCK) 96.dp else 0.dp
+                    ),
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScrollbar(listState),

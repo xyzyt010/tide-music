@@ -218,7 +218,9 @@ fun AppShell(initialDeepLink: String? = null) {
             containerColor = TideColors.background,
             contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (!isFullScreenDest) {
+                // Standard flavour only: the glass dock is drawn as an overlay
+                // above the content (see below), never as a reserved bar area.
+                if (!isFullScreenDest && !com.example.tidemusic.BuildConfig.GLASS_DOCK) {
                     var menuOpen by remember { mutableStateOf(false) }
 
                     Column(
@@ -227,48 +229,235 @@ fun AppShell(initialDeepLink: String? = null) {
                         val miniPlayerEnabledPref by ServiceLocator.settingsManager.isMiniPlayerEnabled.collectAsState()
                         val hasMiniPlayer = currentMediaItem != null && miniPlayerEnabledPref
                         if (hasMiniPlayer) {
-                            if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
-                                // Dock build: mini player floats as a rounded card
-                                // directly above the glass dock, aligned to the same
-                                // centred max-400dp column (28dp side margins) so the
-                                // whole bottom stack reads as one seamless unit.
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 2.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .widthIn(max = 400.dp)
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(26.dp))
-                                    ) {
-                                        com.example.tidemusic.ui.common.MiniPlayerBar(
-                                            onClick = { isPlayerExpanded = true }
-                                        )
-                                    }
-                                }
-                            } else {
-                                com.example.tidemusic.ui.common.MiniPlayerBar(
-                                    onClick = { isPlayerExpanded = true }
-                                )
-                            }
+                            com.example.tidemusic.ui.common.MiniPlayerBar(
+                                onClick = { isPlayerExpanded = true }
+                            )
                         }
 
-                        if (com.example.tidemusic.BuildConfig.GLASS_DOCK) {
-                            // ── Glass dock (glassDock flavour only), rebuilt to
-                            // Nuvio's floating-bar proportions ─────────────────────
-                            // Small, seamless, borderless: a centred translucent
-                            // glass pill (max 400dp wide, 28dp side margins, 56dp
-                            // tall, sitting just 6dp above the navigation-bar
-                            // inset so it rests on the bottom chin). No shadow
-                            // bezel and no full border — only a 0.75dp hairline
-                            // glass edge fading from the top, like Nuvio's glass
-                            // surface. The selected destination expands into a
-                            // tinted pill (spring-animated inset + colour); items
-                            // carry a tiny label under the icon (10sp), muted
-                            // when inactive.
+                        val bottomBarDividerColor = TideColors.textSecondary.copy(alpha = 0.18f)
+                        val bottomBarBackground = TideColors.surface.copy(alpha = 0.96f)
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(bottomBarBackground)
+                                .drawBehind {
+                                    drawLine(
+                                        color = bottomBarDividerColor,
+                                        start = Offset(0f, 0f),
+                                        end = Offset(size.width, 0f),
+                                        strokeWidth = 1.dp.toPx(),
+                                    )
+                                }
+                                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                sections.forEachIndexed { index, navKey ->
+                                    val selected = pagerState.currentPage == index
+                                    val icon = when (navKey) {
+                                        Queue -> Icons.Rounded.QueueMusic
+                                        Playlists -> Icons.Rounded.PlaylistPlay
+                                        Search -> Icons.Rounded.Search
+                                        Download -> Icons.Rounded.Download
+                                        else -> Icons.Rounded.QueueMusic
+                                    }
+                                    val label = when (navKey) {
+                                        Queue -> "Queue"
+                                        Playlists -> "Playlists"
+                                        Search -> "Search"
+                                        Download -> "Download"
+                                        else -> ""
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            // Active page line indicator directly in sync over the dividing line
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(32.dp)
+                                                    .height(2.5.dp)
+                                                    .background(
+                                                        if (selected) TideColors.accent else Color.Transparent,
+                                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = 1.5.dp, bottomEnd = 1.5.dp)
+                                                    )
+                                            )
+                                            Spacer(Modifier.height(5.dp))
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = label,
+                                                tint = if (selected) TideColors.accent else TideColors.textSecondary,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                            Spacer(Modifier.height(5.dp))
+                                        }
+                                    }
+                                }
+
+                                // "More" overflow menu: compact horizontal width while keeping same 24.dp icon & popup menu
+                                Box(
+                                    modifier = Modifier.width(44.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { menuOpen = true }
+                                    ) {
+                                        Box(modifier = Modifier.width(24.dp).height(2.5.dp))
+                                        Spacer(Modifier.height(5.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "More",
+                                            tint = TideColors.textSecondary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(Modifier.height(5.dp))
+                                    }
+                                    BottomMoreDropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismiss = { menuOpen = false },
+                                        isDarkMode = isDarkMode,
+                                        onPush = { dest -> menuOpen = false; backStack.add(dest) },
+                                        onToggleDarkMode = {
+                                            menuOpen = false
+                                            ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
+                                        },
+                                        onScanLibrary = {
+                                            menuOpen = false
+                                            scope.launch(Dispatchers.IO) {
+                                                try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) { appPadding ->
+            NavDisplay(
+                backStack = backStack,
+                onBack = { backStack.removeLastOrNull() },
+                modifier = Modifier.padding(
+                    top = appPadding.calculateTopPadding(),
+                    bottom = appPadding.calculateBottomPadding(),
+                ),
+                entryProvider = entryProvider {
+                    entry<Main> {
+                        ShellContents(
+                            pagerState = pagerState,
+                            sections = sections,
+                            sectionStacks = sectionStacks,
+                            onOpenScreen = { dest ->
+                                val sectionIndex = sections.indexOf(dest)
+                                if (sectionIndex >= 0) {
+                                    scope.launch {
+                                        try {
+                                            pagerState.animateScrollToPage(sectionIndex)
+                                        } catch (_: Exception) {
+                                            pagerState.scrollToPage(sectionIndex)
+                                        }
+                                    }
+                                } else {
+                                    try {
+                                        backStack.add(dest)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onOpenDetail = { dest ->
+                                val idx = sectionIndexForDetailKey(dest)
+                                if (idx >= 0) {
+                                    val current = sectionStacks[idx] ?: emptyList()
+                                    sectionStacks[idx] = current + dest
+                                }
+                            },
+                            onBackDetail = {
+                                val idx = pagerState.currentPage
+                                val current = sectionStacks[idx] ?: emptyList()
+                                if (current.isNotEmpty()) {
+                                    sectionStacks[idx] = current.dropLast(1)
+                                }
+                            }
+                        )
+                    }
+                    entry<EqualizerNavKey> { EqualizerScreen(onBack = { backStack.removeLastOrNull() }) }
+                    entry<SettingsNavKey> { SettingsScreen(onBack = { backStack.removeLastOrNull() }) }
+                    entry<HelpInfo> { HelpInfoScreen(onBack = { backStack.removeLastOrNull() }) }
+                    entry<SleepTimer> { SleepTimerScreen(onBack = { backStack.removeLastOrNull() }) }
+                    entry<Albums> {
+                        AlbumsScreen(
+                            onAlbumClick = { id -> backStack.add(AlbumDetail(id)) },
+                            onOpenScreen = { dest -> backStack.add(dest) },
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                    entry<Artists> {
+                        ArtistsScreen(
+                            onArtistClick = { id, name -> backStack.add(ArtistDetail(id, name)) },
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                    entry<Folders> {
+                        FoldersScreen(
+                            onFolderClick = { f -> backStack.add(FolderDetail(f.id, f.path)) },
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                    entry<AlbumDetail> { detail ->
+                        AlbumDetailScreen(
+                            albumId = detail.albumId,
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                    entry<ArtistDetail> { detail ->
+                        ArtistDetailScreen(
+                            artistId = detail.artistId,
+                            artistName = detail.artistName,
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                    entry<FolderDetail> { detail ->
+                        FolderDetailScreen(
+                            folderId = detail.folderId,
+                            path = detail.folderPath,
+                            onBack = { backStack.removeLastOrNull() },
+                            onFolderClick = { child -> backStack.add(FolderDetail(child.id, child.path)) },
+                        )
+                    }
+                },
+            )
+        }
+
+        // ── Glass dock overlay (glassDock flavour) ─────────────────────────
+        // The dock is a small floating island drawn OVER the content instead of
+        // a reserved bottom bar: the list scrolls behind it and the area around
+        // the pill is see-through (no black sidebar/bar area beneath). The empty
+        // overlay box consumes no touches — only the pill's own items do. There
+        // is NO mini-player in this flavour; the full player stays a separate
+        // screen (opened from the media notification / system pill).
+        if (com.example.tidemusic.BuildConfig.GLASS_DOCK && !isFullScreenDest) {
+            var dockMenuOpen by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(10f),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
                             val dockGlassFill = TideColors.surfaceElevated.copy(alpha = 0.62f)
                             Box(
                                 modifier = Modifier
@@ -382,7 +571,7 @@ fun AppShell(initialDeepLink: String? = null) {
                                                 modifier = Modifier
                                                     .fillMaxSize()
                                                     .clip(RoundedCornerShape(50))
-                                                    .clickable { menuOpen = true },
+                                                    .clickable { dockMenuOpen = true },
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center,
                                             ) {
@@ -401,16 +590,16 @@ fun AppShell(initialDeepLink: String? = null) {
                                                 )
                                             }
                                             BottomMoreDropdownMenu(
-                                                expanded = menuOpen,
-                                                onDismiss = { menuOpen = false },
+                                                expanded = dockMenuOpen,
+                                                onDismiss = { dockMenuOpen = false },
                                                 isDarkMode = isDarkMode,
-                                                onPush = { dest -> menuOpen = false; backStack.add(dest) },
+                                                onPush = { dest -> dockMenuOpen = false; backStack.add(dest) },
                                                 onToggleDarkMode = {
-                                                    menuOpen = false
+                                                    dockMenuOpen = false
                                                     ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
                                                 },
                                                 onScanLibrary = {
-                                                    menuOpen = false
+                                                    dockMenuOpen = false
                                                     scope.launch(Dispatchers.IO) {
                                                         try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
                                                     }
@@ -420,215 +609,7 @@ fun AppShell(initialDeepLink: String? = null) {
                                     }
                                 }
                             }
-                        } else {
-                        val bottomBarDividerColor = TideColors.textSecondary.copy(alpha = 0.18f)
-                        val bottomBarBackground = TideColors.surface.copy(alpha = 0.96f)
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(bottomBarBackground)
-                                .drawBehind {
-                                    drawLine(
-                                        color = bottomBarDividerColor,
-                                        start = Offset(0f, 0f),
-                                        end = Offset(size.width, 0f),
-                                        strokeWidth = 1.dp.toPx(),
-                                    )
-                                }
-                                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                sections.forEachIndexed { index, navKey ->
-                                    val selected = pagerState.currentPage == index
-                                    val icon = when (navKey) {
-                                        Queue -> Icons.Rounded.QueueMusic
-                                        Playlists -> Icons.Rounded.PlaylistPlay
-                                        Search -> Icons.Rounded.Search
-                                        Download -> Icons.Rounded.Download
-                                        else -> Icons.Rounded.QueueMusic
-                                    }
-                                    val label = when (navKey) {
-                                        Queue -> "Queue"
-                                        Playlists -> "Playlists"
-                                        Search -> "Search"
-                                        Download -> "Download"
-                                        else -> ""
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                        ) {
-                                            // Active page line indicator directly in sync over the dividing line
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(32.dp)
-                                                    .height(2.5.dp)
-                                                    .background(
-                                                        if (selected) TideColors.accent else Color.Transparent,
-                                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = 1.5.dp, bottomEnd = 1.5.dp)
-                                                    )
-                                            )
-                                            Spacer(Modifier.height(5.dp))
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = label,
-                                                tint = if (selected) TideColors.accent else TideColors.textSecondary,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                            Spacer(Modifier.height(5.dp))
-                                        }
-                                    }
-                                }
-
-                                // "More" overflow menu: compact horizontal width while keeping same 24.dp icon & popup menu
-                                Box(
-                                    modifier = Modifier.width(44.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { menuOpen = true }
-                                    ) {
-                                        Box(modifier = Modifier.width(24.dp).height(2.5.dp))
-                                        Spacer(Modifier.height(5.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = "More",
-                                            tint = TideColors.textSecondary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                        Spacer(Modifier.height(5.dp))
-                                    }
-                                    BottomMoreDropdownMenu(
-                                        expanded = menuOpen,
-                                        onDismiss = { menuOpen = false },
-                                        isDarkMode = isDarkMode,
-                                        onPush = { dest -> menuOpen = false; backStack.add(dest) },
-                                        onToggleDarkMode = {
-                                            menuOpen = false
-                                            ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
-                                        },
-                                        onScanLibrary = {
-                                            menuOpen = false
-                                            scope.launch(Dispatchers.IO) {
-                                                try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        } // end thin bottom bar (standard flavour)
-                    }
-                }
             }
-        ) { appPadding ->
-            NavDisplay(
-                backStack = backStack,
-                onBack = { backStack.removeLastOrNull() },
-                modifier = Modifier.padding(
-                    top = appPadding.calculateTopPadding(),
-                    bottom = appPadding.calculateBottomPadding(),
-                ),
-                entryProvider = entryProvider {
-                    entry<Main> {
-                        ShellContents(
-                            pagerState = pagerState,
-                            sections = sections,
-                            sectionStacks = sectionStacks,
-                            onOpenScreen = { dest ->
-                                val sectionIndex = sections.indexOf(dest)
-                                if (sectionIndex >= 0) {
-                                    scope.launch {
-                                        try {
-                                            pagerState.animateScrollToPage(sectionIndex)
-                                        } catch (_: Exception) {
-                                            pagerState.scrollToPage(sectionIndex)
-                                        }
-                                    }
-                                } else {
-                                    try {
-                                        backStack.add(dest)
-                                    } catch (_: Exception) {
-                                    }
-                                }
-                            },
-                            onOpenDetail = { dest ->
-                                val idx = sectionIndexForDetailKey(dest)
-                                if (idx >= 0) {
-                                    val current = sectionStacks[idx] ?: emptyList()
-                                    sectionStacks[idx] = current + dest
-                                }
-                            },
-                            onBackDetail = {
-                                val idx = pagerState.currentPage
-                                val current = sectionStacks[idx] ?: emptyList()
-                                if (current.isNotEmpty()) {
-                                    sectionStacks[idx] = current.dropLast(1)
-                                }
-                            }
-                        )
-                    }
-                    entry<EqualizerNavKey> { EqualizerScreen(onBack = { backStack.removeLastOrNull() }) }
-                    entry<SettingsNavKey> { SettingsScreen(onBack = { backStack.removeLastOrNull() }) }
-                    entry<HelpInfo> { HelpInfoScreen(onBack = { backStack.removeLastOrNull() }) }
-                    entry<SleepTimer> { SleepTimerScreen(onBack = { backStack.removeLastOrNull() }) }
-                    entry<Albums> {
-                        AlbumsScreen(
-                            onAlbumClick = { id -> backStack.add(AlbumDetail(id)) },
-                            onOpenScreen = { dest -> backStack.add(dest) },
-                            onBack = { backStack.removeLastOrNull() },
-                        )
-                    }
-                    entry<Artists> {
-                        ArtistsScreen(
-                            onArtistClick = { id, name -> backStack.add(ArtistDetail(id, name)) },
-                            onBack = { backStack.removeLastOrNull() },
-                        )
-                    }
-                    entry<Folders> {
-                        FoldersScreen(
-                            onFolderClick = { f -> backStack.add(FolderDetail(f.id, f.path)) },
-                            onBack = { backStack.removeLastOrNull() },
-                        )
-                    }
-                    entry<AlbumDetail> { detail ->
-                        AlbumDetailScreen(
-                            albumId = detail.albumId,
-                            onBack = { backStack.removeLastOrNull() },
-                        )
-                    }
-                    entry<ArtistDetail> { detail ->
-                        ArtistDetailScreen(
-                            artistId = detail.artistId,
-                            artistName = detail.artistName,
-                            onBack = { backStack.removeLastOrNull() },
-                        )
-                    }
-                    entry<FolderDetail> { detail ->
-                        FolderDetailScreen(
-                            folderId = detail.folderId,
-                            path = detail.folderPath,
-                            onBack = { backStack.removeLastOrNull() },
-                            onFolderClick = { child -> backStack.add(FolderDetail(child.id, child.path)) },
-                        )
-                    }
-                },
-            )
         }
 
         // Smooth vertical expand overlay for PlayerScreen when clicked from mini player

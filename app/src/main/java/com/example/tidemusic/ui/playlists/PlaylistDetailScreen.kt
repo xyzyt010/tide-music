@@ -244,6 +244,9 @@ fun PlaylistDetailScreen(
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 state = listState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = if (com.example.tidemusic.BuildConfig.GLASS_DOCK) 96.dp else 0.dp
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScrollbar(listState),
