@@ -272,11 +272,13 @@ class SettingsManager(context: Context) {
         prefs.edit().putStringSet("custom_include_folders", folders).apply()
     }
 
-    /** Downloader engine: "yt-dlp" (full features) or "rust" (YouTube audio-only fast path). */
+    /**
+     * Downloader engine: "rust" (built in, default, ready on installation) or
+     * "yt-dlp" (downloaded manually in the Download section, then selectable).
+     * New installs default to the built-in Rust engine.
+     */
     fun getDownloaderEngine(): String {
-        // Slim builds have no yt-dlp payload: Rust (built in) is the only engine.
-        if (!com.example.tidemusic.BuildConfig.HAS_YTDLP) return "rust"
-        return prefs.getString("downloader_engine", "yt-dlp") ?: "yt-dlp"
+        return prefs.getString("downloader_engine", "rust") ?: "rust"
     }
 
     fun setDownloaderEngine(engine: String) {

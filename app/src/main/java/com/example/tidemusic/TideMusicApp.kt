@@ -41,12 +41,11 @@ class TideMusicApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         ServiceLocator.init(this)
 
-        // Slim builds: preload the built-in Rust engine (.so) right away so it is
-        // ready automatically at startup — no engine setup or download needed.
-        if (!com.example.tidemusic.BuildConfig.HAS_YTDLP) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                try { com.example.tidemusic.playback.RustYtDlpBridge.ensureLoaded() } catch (_: Exception) {}
-            }
+        // Preload the built-in Rust engine (.so) right away so downloads are
+        // ready immediately at startup — no engine setup or download needed.
+        // (yt-dlp is the manual extra, downloaded in the Download section.)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try { com.example.tidemusic.playback.RustYtDlpBridge.ensureLoaded() } catch (_: Exception) {}
         }
 
         // Backfill "Open on YouTube" source links for downloads made before the

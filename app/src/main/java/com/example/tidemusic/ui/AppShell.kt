@@ -8,6 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
@@ -70,11 +72,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
@@ -89,6 +93,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -188,6 +195,10 @@ fun AppShell(initialDeepLink: String? = null) {
         }
     }
 
+    // Scroll-adaptive dock morph state (glassDock flavour): scrolling lists
+    // down collapses the dock to icons-only; scrolling up expands labels.
+    val dockMorphState = remember { DockMorphScrollState() }
+
     val controller = LocalMediaController.current
     var currentMediaItem by remember { mutableStateOf(controller?.currentMediaItem) }
     var isPlaying by remember { mutableStateOf(controller?.isPlaying == true) }
@@ -213,7 +224,7 @@ fun AppShell(initialDeepLink: String? = null) {
         else -> -1
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().nestedScroll(dockMorphState.nestedScrollConnection)) {
         Scaffold(
             containerColor = TideColors.background,
             contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
@@ -277,7 +288,7 @@ fun AppShell(initialDeepLink: String? = null) {
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
+                                            .clickable { dockMorphState.expand(); scope.launch { pagerState.animateScrollToPage(index) } },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Column(
@@ -449,9 +460,20 @@ fun AppShell(initialDeepLink: String? = null) {
         // the pill is see-through (no black sidebar/bar area beneath). The empty
         // overlay box consumes no touches — only the pill's own items do. There
         // is NO mini-player in this flavour; the full player stays a separate
-        // screen (opened from the media notification / system pill).
+        // screen, opened from the dock's Player tab (or the notification).
         if (com.example.tidemusic.BuildConfig.GLASS_DOCK && !isFullScreenDest) {
             var dockMenuOpen by remember { mutableStateOf(false) }
+            // Morphing dock: fraction 1 = expanded (icon + visible small label,
+            // 64dp tall, 28dp side margins), 0 = collapsed (icons only, 48dp
+            // tall, 58dp side margins — narrower), smoothly animated between.
+            val dockLabelFraction by animateFloatAsState(
+                targetValue = dockMorphState.labelVisibility,
+                animationSpec = tween(300),
+                label = "dockMorphFraction",
+            )
+            val dockSidePadding = (58f - 30f * dockLabelFraction).dp
+            val dockHeight = (48f + 16f * dockLabelFraction).dp
+            val dockIconSize = (22f + 3f * dockLabelFraction).dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -463,14 +485,14 @@ fun AppShell(initialDeepLink: String? = null) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                                    .padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 6.dp),
+                                    .padding(start = dockSidePadding, end = dockSidePadding, top = 6.dp, bottom = 6.dp),
                                 contentAlignment = Alignment.BottomCenter,
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .widthIn(max = 400.dp)
                                         .fillMaxWidth()
-                                        .height(56.dp)
+                                        .height(dockHeight)
                                         .clip(RoundedCornerShape(50))
                                         .drawBehind {
                                             val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
@@ -548,16 +570,67 @@ fun AppShell(initialDeepLink: String? = null) {
                                                     imageVector = icon,
                                                     contentDescription = label,
                                                     tint = cellTint,
-                                                    modifier = Modifier.size(24.dp),
+                                                    modifier = Modifier.size(dockIconSize),
                                                 )
-                                                Spacer(Modifier.height(1.dp))
-                                                Text(
-                                                    text = label,
-                                                    color = cellTint,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                    maxLines = 1,
+                                                if (dockLabelFraction > 0.02f) {
+                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .height((14f * dockLabelFraction).dp)
+                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                    ) {
+                                                        Text(
+                                                            text = label,
+                                                            color = cellTint,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Player cell: opens the separate full-screen
+                                        // player section (never a selected tab).
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                        ) {
+                                            val playerTint = if (isPlayerExpanded) TideColors.accent else TideColors.textSecondary
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(50))
+                                                    .clickable {
+                                                        dockMorphState.expand()
+                                                        isPlayerExpanded = true
+                                                    },
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayCircle,
+                                                    contentDescription = "Player",
+                                                    tint = playerTint,
+                                                    modifier = Modifier.size(dockIconSize),
                                                 )
+                                                if (dockLabelFraction > 0.02f) {
+                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .height((14f * dockLabelFraction).dp)
+                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                    ) {
+                                                        Text(
+                                                            text = "Player",
+                                                            color = playerTint,
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -579,15 +652,23 @@ fun AppShell(initialDeepLink: String? = null) {
                                                     imageVector = Icons.Rounded.MoreVert,
                                                     contentDescription = "More",
                                                     tint = TideColors.textSecondary,
-                                                    modifier = Modifier.size(24.dp),
+                                                    modifier = Modifier.size(dockIconSize),
                                                 )
-                                                Spacer(Modifier.height(1.dp))
-                                                Text(
-                                                    text = "More",
-                                                    color = TideColors.textSecondary,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                )
+                                                if (dockLabelFraction > 0.02f) {
+                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .height((14f * dockLabelFraction).dp)
+                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                    ) {
+                                                        Text(
+                                                            text = "More",
+                                                            color = TideColors.textSecondary,
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
                                             }
                                             BottomMoreDropdownMenu(
                                                 expanded = dockMenuOpen,
@@ -711,6 +792,56 @@ private fun ShellContents(
                 }
             }
         }
+    }
+}
+
+/**
+ * Scroll-adaptive morph state for the glass dock (Nuvio-style): accumulated
+ * vertical scroll collapses the dock to icons-only when scrolling down past a
+ * threshold and expands it (icon + small label) when scrolling up. The
+ * connection never consumes the scroll itself.
+ */
+private class DockMorphScrollState {
+    var labelVisibility by mutableFloatStateOf(1f)
+        private set
+
+    private var accumulatedDelta = 0f
+
+    fun expand() {
+        labelVisibility = 1f
+        accumulatedDelta = 0f
+    }
+
+    @Suppress("unused")
+    fun collapse() {
+        labelVisibility = 0f
+        accumulatedDelta = 0f
+    }
+
+    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            val deltaY = available.y
+            if (deltaY == 0f) return Offset.Zero
+
+            accumulatedDelta += deltaY
+
+            if (accumulatedDelta < -SCROLL_THRESHOLD && labelVisibility != 0f) {
+                labelVisibility = 0f
+                accumulatedDelta = 0f
+            } else if (accumulatedDelta > SCROLL_THRESHOLD && labelVisibility != 1f) {
+                labelVisibility = 1f
+                accumulatedDelta = 0f
+            }
+
+            if (deltaY < 0f && accumulatedDelta > 0f) accumulatedDelta = deltaY
+            if (deltaY > 0f && accumulatedDelta < 0f) accumulatedDelta = deltaY
+
+            return Offset.Zero
+        }
+    }
+
+    companion object {
+        private const val SCROLL_THRESHOLD = 60f
     }
 }
 

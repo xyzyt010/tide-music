@@ -12,83 +12,48 @@ android {
         applicationId = "com.example.tidemusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 49
-        versionName = "1.9.2"
-        // youtubedl-android bundles native binaries; restrict to arm64-v8a and armeabi-v7a for physical Android devices to keep APK size ~125MB.
+        versionCode = 50
+        versionName = "1.9.3"
+        // Only the Rust engine's bundled .so is shipped; restrict to arm64-v8a
+        // and armeabi-v7a for physical Android devices.
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
     flavorDimensions += "target"
+    // Exactly TWO releases/flavours (the only published APKs):
+    //  - standard: classic thin bottom bar + mini-player
+    //  - glassDock: morphing floating island dock (scroll-adaptive, with a
+    //    Player tab; no mini-player)
+    // Both ship WITHOUT bundled yt-dlp (no youtubedl-android dependency — the
+    // ~110MB CPython/FFmpeg payload is excluded). Downloads use the built-in
+    // Rust engine (rusty_ytdl, bundled libtide_ytdl.so, preloaded at startup);
+    // yt-dlp is downloaded MANUALLY from the Download section ("Download yt-dlp"
+    // button, src/ytmanual) and then available as an engine.
     productFlavors {
-        // Normal build: classic thin bottom bar.
         create("standard") {
             dimension = "target"
             applicationId = "com.kugou.android"
             buildConfigField("boolean", "GLASS_DOCK", "false")
-            buildConfigField("boolean", "HAS_YTDLP", "true")
         }
-        create("spotifyExtension") {
-            dimension = "target"
-            applicationId = "com.spotify.music"
-            versionNameSuffix = "-spotify-extension"
-            buildConfigField("boolean", "GLASS_DOCK", "false")
-            buildConfigField("boolean", "HAS_YTDLP", "true")
-        }
-        // Glass-dock build: SAME app, but the bottom navigation is a floating,
-        // translucent, 3D-lifted dock (Nuvio-style pill) instead of the thin bar.
-        // Distinct applicationId so both APKs can be installed side by side.
         create("glassDock") {
             dimension = "target"
             applicationId = "com.example.tidemusic.glassdock"
             versionNameSuffix = "-glass-dock"
             buildConfigField("boolean", "GLASS_DOCK", "true")
-            buildConfigField("boolean", "HAS_YTDLP", "true")
-        }
-        // Slim builds: NO bundled yt-dlp (no youtubedl-android dependency — drops
-        // the CPython + FFmpeg payload, ~110MB). Downloads use only the built-in
-        // Rust engine (rusty_ytdl, libtide_ytdl.so), ready automatically at
-        // startup; yt-dlp is available manually via the full build. Same UI/dock
-        // choice as their full counterparts, distinct package ids.
-        create("standardSlim") {
-            dimension = "target"
-            applicationId = "com.kugou.android.slim"
-            versionNameSuffix = "-slim"
-            buildConfigField("boolean", "GLASS_DOCK", "false")
-            buildConfigField("boolean", "HAS_YTDLP", "false")
-        }
-        create("glassDockSlim") {
-            dimension = "target"
-            applicationId = "com.example.tidemusic.glassdock.slim"
-            versionNameSuffix = "-glass-dock-slim"
-            buildConfigField("boolean", "GLASS_DOCK", "true")
-            buildConfigField("boolean", "HAS_YTDLP", "false")
         }
     }
 
-    // Full flavours compile the real yt-dlp managers from src/ytfull;
-    // slim flavours compile API-identical stubs from src/ytslim instead.
+    // Manual-yt-dlp managers (downloaded binary runner) for both flavours.
     sourceSets {
         named("standard") {
-            java.srcDir("src/ytfull/java")
-            kotlin.srcDir("src/ytfull/java")
-        }
-        named("spotifyExtension") {
-            java.srcDir("src/ytfull/java")
-            kotlin.srcDir("src/ytfull/java")
+            java.srcDir("src/ytmanual/java")
+            kotlin.srcDir("src/ytmanual/java")
         }
         named("glassDock") {
-            java.srcDir("src/ytfull/java")
-            kotlin.srcDir("src/ytfull/java")
-        }
-        named("standardSlim") {
-            java.srcDir("src/ytslim/java")
-            kotlin.srcDir("src/ytslim/java")
-        }
-        named("glassDockSlim") {
-            java.srcDir("src/ytslim/java")
-            kotlin.srcDir("src/ytslim/java")
+            java.srcDir("src/ytmanual/java")
+            kotlin.srcDir("src/ytmanual/java")
         }
     }
 
@@ -183,13 +148,8 @@ dependencies {
   // Coil 3 — image loading + artwork decode/caching
   implementation(libs.coil.compose)
 
-  // youtubedl-android — yt-dlp downloader (library + ffmpeg for --extract-audio).
-  // FULL flavours only: slim flavours exclude this dependency entirely (they use
-  // the built-in Rust engine + ytslim stubs), dropping ~110MB of CPython/FFmpeg.
-  val youtubedlLib = "io.github.junkfood02.youtubedl-android:library:${libs.versions.youtubedl.get()}"
-  val youtubedlFfmpeg = "io.github.junkfood02.youtubedl-android:ffmpeg:${libs.versions.youtubedl.get()}"
-  listOf("standard", "spotifyExtension", "glassDock").forEach { flavor ->
-      add("${flavor}Implementation", youtubedlLib)
-      add("${flavor}Implementation", youtubedlFfmpeg)
-  }
+  // NOTE: no youtubedl-android dependency in either flavour. yt-dlp is NOT
+  // bundled; it is downloaded manually in-app (Download section) when the user
+  // taps "Download yt-dlp". The built-in Rust engine handles fast downloads.
+
 }

@@ -38,6 +38,19 @@ class DownloadViewModel(
     /** Set only if the lazy yt-dlp/FFmpeg load fails on the first download. */
     val engineStatusMessage: StateFlow<String?> = downloadManager.engineStatusMessage
 
+    /** Manual "Download yt-dlp" addon state (progress in the Download screen). */
+    val ytDlpAddonState: StateFlow<com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState> =
+        downloadManager.ytDlpAddonState
+
+    /** True once the user has manually downloaded the yt-dlp binary. */
+    val isYtDlpInstalled: StateFlow<Boolean> = downloadManager.isYtDlpInstalledState
+
+    fun downloadYtDlpAddon() = downloadManager.downloadYtDlpAddon()
+
+    fun removeYtDlpAddon() = downloadManager.removeYtDlpAddon()
+
+    fun refreshYtDlpInstalledState() = downloadManager.refreshInstalledState()
+
     private val _tasks = repository.observeDownloadTasks().stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -89,11 +102,6 @@ class DownloadViewModel(
     }
 
     fun setEngine(value: String) {
-        // Slim builds: Rust is the only engine that exists here.
-        if (!com.example.tidemusic.BuildConfig.HAS_YTDLP) {
-            _engine.value = "rust"
-            return
-        }
         _engine.value = value
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try { com.example.tidemusic.di.ServiceLocator.settingsManager.setDownloaderEngine(value) }
@@ -123,16 +131,13 @@ class DownloadViewModel(
         viewModelScope.launch {
             try { repository.ensureYtDlpPlaylist() } catch (_: Exception) {}
         }
-        // Two engines, same lazy contract: whichever is chosen loads only now.
-        // Rust = YouTube audio-only fast path (falls back to yt-dlp by itself
-        // for other sites / failures / lyrics); yt-dlp = full-feature path.
-        // Slim builds have no yt-dlp: Rust runs audio-only (lyrics requests are
-        // not routed to the missing yt-dlp; the UI explains how to get it).
-        val slimNoYtDlp = !com.example.tidemusic.BuildConfig.HAS_YTDLP
-        if ((_engine.value == "rust" || slimNoYtDlp) && rustDownloadManager != null) {
+        // Rust is built in and ready on installation (fast path; falls back to
+        // the manually downloaded yt-dlp by itself for other sites / failures /
+        // lyrics). yt-dlp is the manual extra engine downloaded above.
+        if (_engine.value == "rust" && rustDownloadManager != null) {
             rustDownloadManager.enqueueDownload(
                 url = _url.value.trim(),
-                downloadWithLyrics = if (slimNoYtDlp) false else _downloadWithLyrics.value,
+                downloadWithLyrics = _downloadWithLyrics.value,
                 qualityKbps = _qualityKbps.value,
             )
         } else {

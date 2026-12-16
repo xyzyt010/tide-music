@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build & Assemble APKs (standard, glass dock, slim)
+    name: Build & Assemble APKs (standard + glass dock)
     runs-on: ubuntu-latest
 
     steps:
@@ -26,18 +26,17 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # Four installable APKs from the same codebase:
-      #  - standard: classic thin bottom bar + yt-dlp
-      #  - glassDock: floating glass dock (Nuvio-style) + yt-dlp
-      #  - standardSlim / glassDockSlim: same UI, NO yt-dlp payload
-      #    (built-in Rust engine only, preloaded at startup)
-      - name: Build all APK flavours
+      # Exactly TWO release APKs:
+      #  - standard: classic thin bottom bar + mini-player
+      #  - glassDock: morphing floating island dock (scroll-adaptive, Player tab)
+      # Both ship WITHOUT bundled yt-dlp: the built-in Rust engine downloads
+      # fast out of the box; yt-dlp is downloaded manually in-app from the
+      # Download section ("Download yt-dlp" button with progress).
+      - name: Build standard + glassDock APKs
         run: >-
           ./gradlew
           :app:assembleStandardDebug
           :app:assembleGlassDockDebug
-          :app:assembleStandardSlimDebug
-          :app:assembleGlassDockSlimDebug
           --stacktrace
 
       - name: Upload standard APK (classic thin bar)
@@ -51,15 +50,3 @@ jobs:
         with:
           name: tide-music-glass-dock-apk
           path: app/build/outputs/apk/glassDock/debug/app-glassDock-debug.apk
-
-      - name: Upload standard slim APK (no yt-dlp, Rust only)
-        uses: actions/upload-artifact@v4
-        with:
-          name: tide-music-standard-slim-apk
-          path: app/build/outputs/apk/standardSlim/debug/app-standardSlim-debug.apk
-
-      - name: Upload glass-dock slim APK (no yt-dlp, Rust only)
-        uses: actions/upload-artifact@v4
-        with:
-          name: tide-music-glass-dock-slim-apk
-          path: app/build/outputs/apk/glassDockSlim/debug/app-glassDockSlim-debug.apk

@@ -43,6 +43,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -58,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,8 +97,8 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
     val qualityKbps by viewModel.qualityKbps.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    val slimNoYtDlp = !com.example.tidemusic.BuildConfig.HAS_YTDLP
+    val ytDlpAddonState by viewModel.ytDlpAddonState.collectAsState()
+    val ytDlpInstalled by viewModel.isYtDlpInstalled.collectAsState()
 
     var showSettingsMenu by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
@@ -108,6 +108,7 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         viewModel.refreshNetworkStatus()
+        viewModel.refreshYtDlpInstalledState()
     }
 
     if (multiSelect.active) {
@@ -169,26 +170,10 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                             }
                             CenteredMenuItem(
                                 icon = Icons.Rounded.Tune,
-                                label = if (slimNoYtDlp) {
-                                    "Engine: Rust (built-in · ready at startup)"
-                                } else {
-                                    "Engine: ${if (engine == "rust") "Rust (rusty_ytdl)" else "yt-dlp"}"
-                                },
+                                label = "Engine: ${if (engine == "rust") "Rust (built-in · ready on install)" else "yt-dlp (manual download)"}",
                             ) {
                                 showSettingsMenu = false
                                 showEngineDialog = true
-                            }
-                            if (slimNoYtDlp) {
-                                CenteredMenuItem(
-                                    icon = Icons.Rounded.Download,
-                                    label = "Get yt-dlp (full build)",
-                                ) {
-                                    showSettingsMenu = false
-                                    com.example.tidemusic.util.SourceUrlHelper.open(
-                                        context,
-                                        "https://github.com/xyzyt010/tide-music/releases/latest",
-                                    )
-                                }
                             }
                             CenteredMenuItem(
                                 icon = if (downloadWithLyrics) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -254,42 +239,111 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
             onDismiss = { showEngineDialog = false },
             title = "Select Downloader Engine",
         ) {
-            if (slimNoYtDlp) {
-                // Slim build: only the built-in Rust engine exists here.
-                CenteredMenuItem(
-                    icon = Icons.Rounded.RadioButtonChecked,
-                    label = "Rust (built-in · YouTube audio, ready at startup)",
-                ) {
-                    showEngineDialog = false
-                }
-                CenteredMenuItem(
-                    icon = Icons.Rounded.Download,
-                    label = "Get yt-dlp (download full build manually)",
-                ) {
-                    showEngineDialog = false
-                    com.example.tidemusic.util.SourceUrlHelper.open(
-                        context,
-                        "https://github.com/xyzyt010/tide-music/releases/latest",
-                    )
-                }
-            } else {
-                val engines = listOf(
-                    "yt-dlp" to "yt-dlp (Default · Full features + lyrics)",
-                    "rust" to "Rust (rusty_ytdl · YouTube audio-only fast path)",
-                )
-                engines.forEach { (engId, label) ->
-                    CenteredMenuItem(
-                        icon = if (engine == engId) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
-                        label = label,
-                    ) {
-                        viewModel.setEngine(engId)
-                        showEngineDialog = false
-                    }
+            CenteredMenuItem(
+                icon = if (engine == "rust") Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                label = "Rust (built-in · ready on install · fast YouTube downloads)",
+            ) {
+                viewModel.setEngine("rust")
+                showEngineDialog = false
+            }
+            CenteredMenuItem(
+                icon = if (engine == "yt-dlp") Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                label = if (ytDlpInstalled) {
+                    "yt-dlp (downloaded · full features + lyrics)"
+                } else {
+                    "yt-dlp (not downloaded — tap to download manually)"
+                },
+            ) {
+                showEngineDialog = false
+                if (!ytDlpInstalled) {
+                    viewModel.downloadYtDlpAddon()
+                } else {
+                    viewModel.setEngine("yt-dlp")
                 }
             }
         }
 
         Column(Modifier.fillMaxSize().weight(1f).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            // Manual yt-dlp download card: Rust is built in and ready; yt-dlp is
+            // downloaded only when the user taps here (with progress).
+            val addonState = ytDlpAddonState
+            when {
+                addonState is com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState.Downloading -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(TideColors.surfaceElevated)
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = "Downloading yt-dlp… ${(addonState.fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TideColors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { addonState.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = TideColors.accent,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                ytDlpInstalled -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(TideColors.surfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, null, tint = TideColors.accent, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "yt-dlp downloaded — pick it in Engine settings",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TideColors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.removeYtDlpAddon() }) {
+                            Text("Remove", color = TideColors.textSecondary)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(TideColors.surfaceElevated)
+                            .clickable { viewModel.downloadYtDlpAddon() }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Download, null, tint = TideColors.accent, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Download yt-dlp",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TideColors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Optional engine · ~41MB · Rust is built in and ready",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TideColors.textSecondary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = url,
@@ -301,52 +355,6 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 IconButton(onClick = {
                     clipboard.getText()?.let { viewModel.setUrl(it.text) }
                 }) { Icon(Icons.Rounded.ContentPaste, null) }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .clickable {
-                        if (slimNoYtDlp) {
-                            // Slim: synced-lyrics download needs the yt-dlp engine.
-                            com.example.tidemusic.util.SourceUrlHelper.open(
-                                context,
-                                "https://github.com/xyzyt010/tide-music/releases/latest",
-                            )
-                        } else {
-                            viewModel.setDownloadWithLyrics(!downloadWithLyrics)
-                        }
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = if (slimNoYtDlp) false else downloadWithLyrics,
-                    onCheckedChange = { v ->
-                        if (slimNoYtDlp) {
-                            com.example.tidemusic.util.SourceUrlHelper.open(
-                                context,
-                                "https://github.com/xyzyt010/tide-music/releases/latest",
-                            )
-                        } else {
-                            viewModel.setDownloadWithLyrics(v)
-                        }
-                    },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = TideColors.accent,
-                        checkmarkColor = Color.Black,
-                    ),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (slimNoYtDlp) {
-                        "Synced lyrics (.lrc) — needs full yt-dlp build (tap to get it)"
-                    } else {
-                        "Download with synchronized lyrics (.lrc)"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TideColors.textPrimary,
-                )
             }
 
             networkStatus?.let { msg ->
@@ -371,6 +379,15 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Clear on the LEFT...
+                if (tasks.isNotEmpty()) {
+                    TextButton(onClick = viewModel::clearAll) {
+                        Text("Clear", color = TideColors.accent)
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                // ...Download always on the RIGHT.
                 Button(
                     onClick = viewModel::enqueueDownload,
                     enabled = viewModel.canDownload,
@@ -381,11 +398,6 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                 ) {
                     Icon(Icons.Rounded.Download, null)
                     Text("Download")
-                }
-                if (tasks.isNotEmpty()) {
-                    TextButton(onClick = viewModel::clearAll) {
-                        Text("Clear", color = TideColors.accent)
-                    }
                 }
             }
 
