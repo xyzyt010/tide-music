@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCut
@@ -257,12 +258,21 @@ fun SongOverflowMenu(
                     }
                 },
             ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
-                    contentDescription = if (isFavorite) "Liked" else "Like",
-                    // Filled like uses the contrast text colour, not the accent highlight.
-                    tint = if (isFavorite) TideColors.textPrimary else TideColors.textSecondary,
-                )
+                // Liked: filled fully in contrast text colour. Not liked: thick outline.
+                if (isFavorite) {
+                    Icon(
+                        imageVector = Icons.Rounded.ThumbUp,
+                        contentDescription = "Liked",
+                        tint = TideColors.textPrimary,
+                    )
+                } else {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(id = com.example.tidemusic.R.drawable.ic_notif_like_outline),
+                        contentDescription = "Like",
+                        tint = TideColors.textPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
         }
 

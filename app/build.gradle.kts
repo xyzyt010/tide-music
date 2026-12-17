@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.tidemusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50
-        versionName = "1.9.3"
+        versionCode = 51
+        versionName = "1.9.4"
         // Only the Rust engine's bundled .so is shipped; restrict to arm64-v8a
         // and armeabi-v7a for physical Android devices.
         ndk {

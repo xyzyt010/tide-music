@@ -77,6 +77,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
@@ -621,6 +622,29 @@ fun PlayerScreen(
                     }
                 }
                 PlayerVolumeAndOutputBar(modifier = Modifier.weight(1f))
+                // Small download button (top-right): saves the song's image.
+                IconButton(
+                    onClick = {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val saved = downloadArtworkImage(context, s)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    if (saved) "Image saved to Pictures/TideMusic" else "No image found for this song",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Download image",
+                        tint = TideColors.textPrimary.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             Column(
@@ -657,9 +681,9 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .size(artSize)
                                     .pointerInput(s.id) {
+                                        // Single tap opens the full-view image preview.
                                         detectTapGestures(
-                                            onDoubleTap = { showPhotoPreview = true },
-                                            onTap = { /* absorb single tap so nothing reacts */ },
+                                            onTap = { showPhotoPreview = true },
                                         )
                                     },
                                 isPlaying = isPlaying,
@@ -771,14 +795,23 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { viewModel.toggleFavorite(s.id, !isFavorite) }) {
-                        // Liked: filled thumbs-up in the contrast (primary text)
-                        // colour — deliberately NOT the accent/highlight colour.
-                        // Not liked: thin outlined thumbs-up.
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
-                            contentDescription = if (isFavorite) "Liked" else "Like",
-                            tint = if (isFavorite) TideColors.textPrimary else TideColors.textPrimary.copy(alpha = 0.8f),
-                        )
+                        // Liked: thumbs-up filled fully in the contrast (primary
+                        // text) colour — deliberately NOT the accent highlight.
+                        // Not liked: the same thumbs-up as a THICK outline.
+                        if (isFavorite) {
+                            Icon(
+                                imageVector = Icons.Rounded.ThumbUp,
+                                contentDescription = "Liked",
+                                tint = TideColors.textPrimary,
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_notif_like_outline),
+                                contentDescription = "Like",
+                                tint = TideColors.textPrimary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -2018,9 +2051,14 @@ private fun outputIconFor(device: com.example.tidemusic.playback.AudioOutputDevi
 
 /**
  * Thin volume slider styled exactly like the playback seek bar below: a hairline
- * track at rest that grows — slightly longer, thicker track and a larger thumb
- * with a soft halo — while the finger is down, then settles back thin on release
- * (spring-animated). No percentage readout.
+ * track at rest that grows — slightly longer (drawn end-insets collapse), thicker
+ * track and a larger thumb with a soft halo — while the finger is down, then
+ * settles back thin on release (spring-animated). No percentage readout.
+ *
+ * Gesture handling is a single manual awaitEachGesture loop using ABSOLUTE
+ * finger positions (no delta accumulation, no competing tap/drag detectors, and
+ * the length growth is draw-only so the hit mapping never shifts mid-drag) —
+ * this keeps tracking perfectly smooth with no jumps or stuck steps.
  */
 @Composable
 private fun PlayerVolumeThinSlider(
@@ -2029,10 +2067,10 @@ private fun PlayerVolumeThinSlider(
     onVolume: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val currentVolume by androidx.compose.runtime.rememberUpdatedState(volume)
     var pressed by remember { mutableStateOf(false) }
     val maxF = volumeMax.coerceAtLeast(1)
-    val fraction = (currentVolume.toFloat() / maxF.toFloat()).coerceIn(0f, 1f)
+    val fraction = (volume.toFloat() / maxF.toFloat()).coerceIn(0f, 1f)
+    val onVolumeState by androidx.compose.runtime.rememberUpdatedState(onVolume)
 
     val trackHeight by animateDpAsState(
         targetValue = if (pressed) 5.dp else 2.5.dp,
@@ -2044,15 +2082,15 @@ private fun PlayerVolumeThinSlider(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "volumeThumbRadius",
     )
-    // At rest the track is drawn with end insets (visibly shorter); while pressed
-    // the insets collapse to zero so the slider grows slightly in length too.
-    val insetH by animateDpAsState(
+    // Draw-only end inset: track looks shorter at rest and grows in length when
+    // pressed. Hit mapping always uses the FULL width, so this never shifts
+    // the value under the finger mid-gesture.
+    val drawInset by animateDpAsState(
         targetValue = if (pressed) 0.dp else 10.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "volumeInset",
+        label = "volumeDrawInset",
     )
 
-    val onVolumeState by androidx.compose.runtime.rememberUpdatedState(onVolume)
     Box(
         modifier = modifier.height(30.dp),
         contentAlignment = Alignment.Center,
@@ -2060,54 +2098,43 @@ private fun PlayerVolumeThinSlider(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = insetH)
                 .pointerInput(maxF) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            pressed = true
-                            val v = ((offset.x / size.width.coerceAtLeast(1)) * maxF).toInt()
-                            onVolumeState(v.coerceIn(0, maxF))
-                        },
-                        onDragEnd = { pressed = false },
-                        onDragCancel = { pressed = false },
-                        onHorizontalDrag = { _, dragAmount ->
-                            val delta = (dragAmount / size.width.coerceAtLeast(1)) * maxF
-                            val next = (currentVolume + delta).toInt().coerceIn(0, maxF)
-                            onVolumeState(next)
-                        },
-                    )
-                }
-                .pointerInput(maxF) {
-                    detectTapGestures(
-                        onPress = { offset ->
-                            pressed = true
-                            val v = ((offset.x / size.width.coerceAtLeast(1)) * maxF).toInt()
-                            onVolumeState(v.coerceIn(0, maxF))
-                            tryAwaitRelease()
-                            pressed = false
-                        },
-                        onTap = { pressed = false },
-                    )
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        pressed = true
+                        fun volumeAt(x: Float): Int =
+                            (x / size.width.coerceAtLeast(1) * maxF).let { kotlin.math.round(it).toInt() }.coerceIn(0, maxF)
+                        onVolumeState(volumeAt(down.position.x))
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) break
+                            onVolumeState(volumeAt(change.position.x))
+                        }
+                        pressed = false
+                    }
                 },
         ) {
             val trackActive = TideColors.textPrimary
             val trackInactive = TideColors.textPrimary.copy(alpha = 0.25f)
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val insetPx = drawInset.toPx()
+                val innerW = (size.width - 2f * insetPx).coerceAtLeast(0f)
                 val trackY = size.height / 2f
                 val th = trackHeight.toPx()
                 val tr = thumbRadius.toPx()
-                val activeWidth = size.width * fraction
+                val activeEndX = insetPx + innerW * fraction
                 drawLine(
                     color = trackInactive,
-                    start = androidx.compose.ui.geometry.Offset(0f, trackY),
-                    end = androidx.compose.ui.geometry.Offset(size.width, trackY),
+                    start = androidx.compose.ui.geometry.Offset(insetPx, trackY),
+                    end = androidx.compose.ui.geometry.Offset(insetPx + innerW, trackY),
                     strokeWidth = th,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
                 drawLine(
                     color = trackActive,
-                    start = androidx.compose.ui.geometry.Offset(0f, trackY),
-                    end = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                    start = androidx.compose.ui.geometry.Offset(insetPx, trackY),
+                    end = androidx.compose.ui.geometry.Offset(activeEndX, trackY),
                     strokeWidth = th,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
@@ -2115,16 +2142,62 @@ private fun PlayerVolumeThinSlider(
                     drawCircle(
                         color = trackActive.copy(alpha = 0.22f),
                         radius = tr + 6.dp.toPx(),
-                        center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                        center = androidx.compose.ui.geometry.Offset(activeEndX, trackY),
                     )
                 }
                 drawCircle(
                     color = trackActive,
                     radius = tr,
-                    center = androidx.compose.ui.geometry.Offset(activeWidth, trackY),
+                    center = androidx.compose.ui.geometry.Offset(activeEndX, trackY),
                 )
             }
         }
+    }
+}
+
+/**
+ * Saves the song's embedded/external artwork image (full resolution bytes)
+ * into Pictures/TideMusic and indexes it. Returns false when the song has
+ * no real image (only the vinyl placeholder would exist).
+ */
+private fun downloadArtworkImage(context: Context, song: Song): Boolean {
+    return try {
+        var bytes = com.example.tidemusic.util.AudioArtworkFetcher.extractEmbeddedPicture(
+            song.filePath, song.uri, context
+        )
+        val artworkUriStr = song.artworkUri.orEmpty()
+        if ((bytes == null || bytes.isEmpty()) && artworkUriStr.isNotBlank()) {
+            bytes = try {
+                val uri = android.net.Uri.parse(artworkUriStr)
+                if (artworkUriStr.startsWith("file://")) {
+                    java.io.File(uri.path.orEmpty()).takeIf { it.exists() }?.readBytes()
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val imageBytes = bytes?.takeIf { it.isNotEmpty() } ?: return false
+        val ext = when {
+            imageBytes.size > 2 && imageBytes[0] == 0xFF.toByte() && imageBytes[1] == 0xD8.toByte() -> "jpg"
+            imageBytes.size > 3 && imageBytes[0] == 0x89.toByte() && imageBytes[1] == 0x50.toByte() -> "png"
+            else -> "jpg"
+        }
+        val safeTitle = song.title.ifBlank { "artwork" }
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim().take(80).ifBlank { "artwork" }
+        val dir = java.io.File(
+            android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES),
+            "TideMusic",
+        )
+        if (!dir.exists()) dir.mkdirs()
+        val out = java.io.File(dir, "$safeTitle.$ext")
+        out.writeBytes(imageBytes)
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), arrayOf("image/*"), null)
+        true
+    } catch (_: Exception) {
+        false
     }
 }
 

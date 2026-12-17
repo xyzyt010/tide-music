@@ -168,6 +168,34 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                                 showSettingsMenu = false
                                 showQualityDialog = true
                             }
+                            // Manual yt-dlp download/remove lives in this menu only.
+                            when {
+                                ytDlpAddonState is com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState.Downloading -> {
+                                    val frac = (ytDlpAddonState as com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState.Downloading).fraction
+                                    CenteredMenuItem(
+                                        icon = Icons.Rounded.Download,
+                                        label = "Downloading yt-dlp… ${(frac * 100).toInt()}%",
+                                    ) { /* in progress — keep menu open */ }
+                                }
+                                ytDlpInstalled -> {
+                                    CenteredMenuItem(
+                                        icon = Icons.Rounded.DeleteSweep,
+                                        label = "Remove yt-dlp",
+                                    ) {
+                                        showSettingsMenu = false
+                                        viewModel.removeYtDlpAddon()
+                                    }
+                                }
+                                else -> {
+                                    CenteredMenuItem(
+                                        icon = Icons.Rounded.Download,
+                                        label = "Download yt-dlp",
+                                    ) {
+                                        showSettingsMenu = false
+                                        viewModel.downloadYtDlpAddon()
+                                    }
+                                }
+                            }
                             CenteredMenuItem(
                                 icon = Icons.Rounded.Tune,
                                 label = "Engine: ${if (engine == "rust") "Rust (built-in · ready on install)" else "yt-dlp (manual download)"}",
@@ -264,84 +292,31 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
         }
 
         Column(Modifier.fillMaxSize().weight(1f).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            // Manual yt-dlp download card: Rust is built in and ready; yt-dlp is
-            // downloaded only when the user taps here (with progress).
+            // yt-dlp progress: visible ONLY while the manual download runs.
+            // (Download/remove actions themselves live in the top ⋯ menu.)
             val addonState = ytDlpAddonState
-            when {
-                addonState is com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState.Downloading -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(TideColors.surfaceElevated)
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = "Downloading yt-dlp… ${(addonState.fraction * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TideColors.textPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { addonState.fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = TideColors.accent,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
+            if (addonState is com.example.tidemusic.playback.YtDlpAddonDownloader.AddonState.Downloading) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(TideColors.surfaceElevated)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Downloading yt-dlp… ${(addonState.fraction * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TideColors.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { addonState.fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = TideColors.accent,
+                    )
                 }
-                ytDlpInstalled -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(TideColors.surfaceElevated)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = TideColors.accent, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "yt-dlp downloaded — pick it in Engine settings",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TideColors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { viewModel.removeYtDlpAddon() }) {
-                            Text("Remove", color = TideColors.textSecondary)
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-                else -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(TideColors.surfaceElevated)
-                            .clickable { viewModel.downloadYtDlpAddon() }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Download, null, tint = TideColors.accent, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "Download yt-dlp",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TideColors.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Optional engine · ~41MB · Rust is built in and ready",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TideColors.textSecondary,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
+                Spacer(Modifier.height(10.dp))
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {

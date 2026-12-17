@@ -62,7 +62,9 @@ class YtDlpDownloadManager(
                 when (st) {
                     is YtDlpAddonDownloader.AddonState.Done -> {
                         refreshInstalledState()
-                        _engineStatusMessage.value = "yt-dlp downloaded and ready. Pick Engine → yt-dlp to use it."
+                        // No persistent status text: the progress card disappears
+                        // and download/remove is managed from the ⋯ menu.
+                        _engineStatusMessage.value = null
                     }
                     is YtDlpAddonDownloader.AddonState.Error -> {
                         _engineStatusMessage.value = "yt-dlp download failed: ${st.message}"

@@ -472,7 +472,7 @@ fun AppShell(initialDeepLink: String? = null) {
                 label = "dockMorphFraction",
             )
             val dockSidePadding = (58f - 30f * dockLabelFraction).dp
-            val dockHeight = (48f + 16f * dockLabelFraction).dp
+            val dockHeight = (48f + 20f * dockLabelFraction).dp
             val dockIconSize = (22f + 3f * dockLabelFraction).dp
             Box(
                 modifier = Modifier
@@ -559,7 +559,7 @@ fun AppShell(initialDeepLink: String? = null) {
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .fillMaxHeight()
-                                                    .padding(horizontal = cellInset, vertical = cellInset)
+                                                    .padding(horizontal = cellInset)
                                                     .clip(RoundedCornerShape(50))
                                                     .background(cellBg)
                                                     .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
@@ -576,14 +576,18 @@ fun AppShell(initialDeepLink: String? = null) {
                                                     Spacer(Modifier.height((3f * dockLabelFraction).dp))
                                                     Box(
                                                         modifier = Modifier
-                                                            .height((14f * dockLabelFraction).dp)
+                                                            .height((16f * dockLabelFraction).dp)
                                                             .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                        contentAlignment = Alignment.Center,
                                                     ) {
                                                         Text(
                                                             text = label,
-                                                            color = cellTint,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            style = androidx.compose.ui.text.TextStyle(
+                                                                fontSize = 10.5.sp,
+                                                                lineHeight = 12.sp,
+                                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                                color = if (selected) cellTint else TideColors.textPrimary.copy(alpha = 0.85f),
+                                                            ),
                                                             maxLines = 1,
                                                         )
                                                     }
@@ -620,13 +624,17 @@ fun AppShell(initialDeepLink: String? = null) {
                                                     Spacer(Modifier.height((3f * dockLabelFraction).dp))
                                                     Box(
                                                         modifier = Modifier
-                                                            .height((14f * dockLabelFraction).dp)
+                                                            .height((16f * dockLabelFraction).dp)
                                                             .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                        contentAlignment = Alignment.Center,
                                                     ) {
                                                         Text(
                                                             text = "Player",
-                                                            color = playerTint,
-                                                            fontSize = 10.sp,
+                                                            style = androidx.compose.ui.text.TextStyle(
+                                                                fontSize = 10.5.sp,
+                                                                lineHeight = 12.sp,
+                                                                color = if ("Player" == "Player") playerTint else TideColors.textPrimary.copy(alpha = 0.85f),
+                                                            ),
                                                             maxLines = 1,
                                                         )
                                                     }
@@ -658,13 +666,17 @@ fun AppShell(initialDeepLink: String? = null) {
                                                     Spacer(Modifier.height((3f * dockLabelFraction).dp))
                                                     Box(
                                                         modifier = Modifier
-                                                            .height((14f * dockLabelFraction).dp)
+                                                            .height((16f * dockLabelFraction).dp)
                                                             .alpha(dockLabelFraction.coerceIn(0f, 1f)),
+                                                        contentAlignment = Alignment.Center,
                                                     ) {
                                                         Text(
                                                             text = "More",
-                                                            color = TideColors.textSecondary,
-                                                            fontSize = 10.sp,
+                                                            style = androidx.compose.ui.text.TextStyle(
+                                                                fontSize = 10.5.sp,
+                                                                lineHeight = 12.sp,
+                                                                color = TideColors.textPrimary.copy(alpha = 0.85f),
+                                                            ),
                                                             maxLines = 1,
                                                         )
                                                     }
