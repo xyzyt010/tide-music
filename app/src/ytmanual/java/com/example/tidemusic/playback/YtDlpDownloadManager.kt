@@ -8,6 +8,8 @@ import android.util.Log
 import com.example.tidemusic.data.db.DownloadTaskDao
 import com.example.tidemusic.data.db.DownloadTaskEntity
 import com.example.tidemusic.domain.LibraryRepository
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,19 +18,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
- * Manual yt-dlp engine: runs the yt-dlp binary the user downloaded in the
- * Download section ("Download yt-dlp" button, [YtDlpAddonDownloader]) as a
- * subprocess — yt-dlp is NOT bundled in the APK. The built-in Rust engine is
- * the default/fallback; this manager is used when the user picks yt-dlp, or as
- * the Rust engine's fallback for lyrics/non-YouTube downloads.
+ * yt-dlp engine manager for the MANUALLY DOWNLOADED engine (Download section →
+ * ⋯ → "Download yt-dlp"). Nothing is bundled: the user downloads the Android
+ * CPython payload + latest yt-dlp script ([YtDlpAddonDownloader]) and this
+ * manager then runs yt-dlp through youtubedl-android's Python launcher
+ * ([YtDlpInitializer]).
  *
- * No FFmpeg is bundled, so audio is downloaded in its best native container
- * (m4a/opus/webm — all playable and indexed by the app) instead of being
- * transcoded to MP3, and subtitles are downloaded as vtt/srt and converted to
- * .lrc by the app itself.
+ * No FFmpeg payload is installed, so:
+ *  - audio is saved in its best native container (m4a/opus/webm) instead of
+ *    being transcoded to MP3;
+ *  - subtitles are written as vtt/srt and converted to `.lrc` in-app by
+ *    [com.example.tidemusic.util.SubtitleToLrcConverter].
+ *
+ * The built-in Rust engine is the default/fallback; this manager is only used
+ * when the user picks yt-dlp (or for synced-lyrics downloads when yt-dlp has
+ * been installed).
  */
 class YtDlpDownloadManager(
     private val context: Context,
@@ -43,7 +49,7 @@ class YtDlpDownloadManager(
     private val _engineStatusMessage = MutableStateFlow<String?>(null)
     val engineStatusMessage: StateFlow<String?> = _engineStatusMessage.asStateFlow()
 
-    /** Manual addon download state (progress bar in the Download screen). */
+    /** Manual addon install state (progress bar in the Download screen). */
     val ytDlpAddonState: StateFlow<YtDlpAddonDownloader.AddonState> =
         YtDlpAddonDownloader.state
 
@@ -51,19 +57,15 @@ class YtDlpDownloadManager(
     val isYtDlpInstalledState: StateFlow<Boolean> = _isYtDlpInstalled.asStateFlow()
 
     private val activeTasksCount = java.util.concurrent.atomic.AtomicInteger(0)
-    @Volatile private var currentProcess: Process? = null
 
     init {
         checkNetworkAvailability()
         refreshInstalledState()
-        // Single collector for the manual addon download lifecycle.
         scope.launch {
             YtDlpAddonDownloader.state.collect { st ->
                 when (st) {
                     is YtDlpAddonDownloader.AddonState.Done -> {
                         refreshInstalledState()
-                        // No persistent status text: the progress card disappears
-                        // and download/remove is managed from the ⋯ menu.
                         _engineStatusMessage.value = null
                     }
                     is YtDlpAddonDownloader.AddonState.Error -> {
@@ -75,13 +77,14 @@ class YtDlpDownloadManager(
         }
     }
 
+    /** True when the manual yt-dlp engine is downloaded and ready to use. */
     fun isYtDlpInstalled(): Boolean = YtDlpAddonDownloader.isInstalled(context)
 
     fun refreshInstalledState() {
         _isYtDlpInstalled.value = isYtDlpInstalled()
     }
 
-    /** Manual download of the yt-dlp engine binary (with progress state). */
+    /** Manual download of the yt-dlp engine (with progress state). */
     fun downloadYtDlpAddon() {
         _engineStatusMessage.value = null
         YtDlpAddonDownloader.download(context)
@@ -98,14 +101,15 @@ class YtDlpDownloadManager(
         try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             if (cm != null) {
-                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val activeNetwork = cm.activeNetwork
+                val caps = cm.getNetworkCapabilities(activeNetwork)
                 isConnected = caps != null && (
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     )
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error checking network availability", e)
+            Log.e("YtDlpDownload", "Error checking network availability", e)
             isConnected = true
         }
         val msg = if (!isConnected) "No internet connection" else null
@@ -120,107 +124,106 @@ class YtDlpDownloadManager(
         engine: String = "yt-dlp",
     ) {
         scope.launch {
-            if (checkNetworkAvailability() == "No internet connection") {
-                Log.w(TAG, "Aborting download: no internet")
+            val networkStatus = checkNetworkAvailability()
+            if (networkStatus == "No internet connection") {
+                Log.w("YtDlpDownload", "Aborting download: $networkStatus")
                 return@launch
             }
             refreshInstalledState()
             if (!isYtDlpInstalled()) {
-                _engineStatusMessage.value =
-                    "yt-dlp isn't downloaded yet — tap \"Download yt-dlp\" above first. " +
-                        "The built-in Rust engine needs no download."
+                val msg = "yt-dlp isn't downloaded yet — open the ⋯ menu and tap \"Download yt-dlp\" first. " +
+                    "The built-in Rust engine works without any download."
+                _engineStatusMessage.value = msg
+                Log.w("YtDlpDownload", msg)
                 return@launch
             }
-            _engineStatusMessage.value = null
 
-            val binary = YtDlpAddonDownloader.binaryFile(context)
+            _engineStatusMessage.value = null
+            val engineReady = YtDlpInitializer.ensureInitialized(context)
+            if (!engineReady) {
+                val msg = "yt-dlp runtime could not start — try Remove yt-dlp then Download yt-dlp again."
+                _engineStatusMessage.value = msg
+                Log.e("YtDlpDownload", msg)
+                DownloadService.stop(context)
+                return@launch
+            }
+
             val addedAt = System.currentTimeMillis()
-            val taskId = downloadTaskDao.insert(
-                DownloadTaskEntity(
-                    sourceUrl = url,
-                    status = "Queued",
-                    progress = 0,
-                    destinationPath = null,
-                    addedAt = addedAt,
-                )
+            val entity = DownloadTaskEntity(
+                sourceUrl = url,
+                status = "Queued",
+                progress = 0,
+                destinationPath = null,
+                addedAt = addedAt,
             )
-            val taskDir = File(context.cacheDir, "yttask_${taskId}_${System.currentTimeMillis()}")
+            val taskId = downloadTaskDao.insert(entity)
+
+            val taskDir = File(context.cacheDir, "ytdlp_task_${taskId}_${System.currentTimeMillis()}")
             if (!taskDir.exists()) taskDir.mkdirs()
 
             val active = activeTasksCount.incrementAndGet()
             DownloadService.update(context, active, 0, url)
 
-            var process: Process? = null
             try {
                 downloadTaskDao.updateProgress(taskId, "Fetching info...", 8)
-                val lastReported = java.util.concurrent.atomic.AtomicInteger(8)
+                val lastReportedProgress = java.util.concurrent.atomic.AtomicInteger(8)
 
-                fun report(rawPercent: Float, label: String) {
-                    val mapped = (15f + rawPercent.coerceIn(0f, 100f) * 0.72f).toInt().coerceIn(15, 87)
-                    val prev = lastReported.get()
-                    if (mapped > prev && lastReported.compareAndSet(prev, mapped)) {
+                fun reportMonotonicProgress(rawPercent: Float, stageLabel: String) {
+                    val prev = lastReportedProgress.get()
+                    val mapped = if (rawPercent < 0f) {
+                        (prev + 2).coerceIn(10, 24)
+                    } else {
+                        (15 + (rawPercent * 0.72f)).toInt().coerceIn(15, 87)
+                    }
+                    if (mapped > prev && lastReportedProgress.compareAndSet(prev, mapped)) {
                         DownloadService.update(context, activeTasksCount.get(), mapped, url)
-                        scope.launch { downloadTaskDao.updateProgress(taskId, label, mapped) }
-                    }
-                }
-
-                val cmd = mutableListOf(
-                    binary.absolutePath,
-                    "--newline",
-                    "--no-playlist",
-                    "--no-mtime",
-                    "--force-ipv4",
-                    "-o", taskDir.absolutePath + "/%(title)s.%(ext)s",
-                    // No bundled FFmpeg: take the best native audio container.
-                    "-f", "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio/best",
-                )
-                if (downloadWithLyrics) {
-                    cmd += listOf(
-                        "--write-subs",
-                        "--write-auto-subs",
-                        "--sub-langs", "en.*,en,eng,en-US,en-GB,.*-orig,-live_chat",
-                        "--sub-format", "vtt/srt/best",
-                    )
-                }
-                cmd += url
-
-                Log.i(TAG, "Running manually downloaded yt-dlp: ${cmd.first()} …")
-                process = ProcessBuilder(cmd)
-                    .directory(taskDir)
-                    .redirectErrorStream(true)
-                    .apply {
-                        environment().apply {
-                            put("HOME", context.filesDir.absolutePath)
-                            put("TMPDIR", context.cacheDir.absolutePath)
-                            put("PATH", "/sbin:/system/sbin:/system/bin:/system/xbin")
-                            put("XDG_CACHE_HOME", context.cacheDir.absolutePath)
-                        }
-                    }
-                    .start()
-                currentProcess = process
-
-                val outLines = mutableListOf<String>()
-                process.inputStream.bufferedReader().use { reader ->
-                    reader.lineSequence().forEach { line ->
-                        if (line.isNotBlank()) {
-                            outLines += line
-                            val pct = Regex("""(\d+(?:\.\d+)?)%""").find(line)
-                                ?.groupValues?.getOrNull(1)?.toFloatOrNull()
-                            if (line.contains("[download]") && pct != null) {
-                                report(pct, "Downloading")
-                            }
+                        scope.launch {
+                            downloadTaskDao.updateProgress(taskId, stageLabel, mapped)
                         }
                     }
                 }
-                val exit = process.waitFor(30, TimeUnit.MINUTES)
-                if (!exit || process.exitValue() != 0) {
-                    val tail = outLines.takeLast(3).joinToString(" | ")
-                    throw IllegalStateException(
-                        "yt-dlp binary could not run/download (exit=${runCatching { process.exitValue() }.getOrNull()}). $tail"
-                    )
+
+                fun buildRequest(withLyrics: Boolean): YoutubeDLRequest {
+                    val req = YoutubeDLRequest(url)
+                    req.addOption("-o", taskDir.absolutePath + "/%(title)s.%(ext)s")
+                    // No FFmpeg payload: pick the best single native audio
+                    // container (no merging/transcoding needed).
+                    req.addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=webm]/bestaudio/best")
+                    req.addOption("--no-playlist")
+                    req.addOption("--no-mtime")
+                    req.addOption("--force-ipv4")
+                    req.addOption("--no-check-certificates")
+                    req.addOption("--geo-bypass")
+                    if (withLyrics) {
+                        req.addOption("--write-subs")
+                        req.addOption("--write-auto-subs")
+                        req.addOption("--sub-langs", "en.*,en,eng,en-US,en-GB,.*-orig,-live_chat")
+                        req.addOption("--sub-format", "vtt/srt/best")
+                        // Subtitles are converted to .lrc in-app (no ffmpeg).
+                    }
+                    return req
                 }
 
-                lastReported.set(93)
+                try {
+                    val request = buildRequest(downloadWithLyrics)
+                    YoutubeDL.getInstance().execute(request, taskId.toString()) { progress, _, _ ->
+                        reportMonotonicProgress(progress, "Downloading")
+                    }
+                } catch (firstAttemptError: Exception) {
+                    Log.w("YtDlpDownload", "Primary download failed. Trying audio-only fallback...", firstAttemptError)
+                    if (downloadWithLyrics) {
+                        lastReportedProgress.updateAndGet { maxOf(it, 12) }
+                        downloadTaskDao.updateProgress(taskId, "Retrying Audio...", lastReportedProgress.get())
+                        val fallbackRequest = buildRequest(false)
+                        YoutubeDL.getInstance().execute(fallbackRequest, taskId.toString()) { progress, _, _ ->
+                            reportMonotonicProgress(progress, "Downloading Audio")
+                        }
+                    } else {
+                        throw firstAttemptError
+                    }
+                }
+
+                lastReportedProgress.set(93)
                 DownloadService.update(context, activeTasksCount.get(), 93, url)
                 downloadTaskDao.updateProgress(taskId, "Finalizing...", 93)
 
@@ -230,12 +233,17 @@ class YtDlpDownloadManager(
                 )
                 if (!publicMusicDir.exists()) publicMusicDir.mkdirs()
 
-                val allFiles = taskDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") } ?: emptyList()
-                val audioExts = setOf("m4a", "mp3", "opus", "ogg", "aac", "webm")
+                val allFiles = taskDir.listFiles()?.filter {
+                    it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl")
+                } ?: emptyList()
+                val audioExts = setOf("m4a", "mp3", "opus", "ogg", "weba", "webm", "aac", "mp4")
                 val audioFiles = allFiles.filter { it.extension.lowercase() in audioExts }
-                val subFiles = allFiles.filter { it.extension.lowercase() in setOf("vtt", "srt", "lrc") }
-                val scanPaths = mutableListOf<String>()
+                val lrcFiles = allFiles.filter { it.extension.equals("lrc", true) }
+                val subFiles = allFiles.filter { it.extension.equals("vtt", true) || it.extension.equals("srt", true) }
+
                 var lyricsSynced = false
+                val lyricsAttempted = downloadWithLyrics
+                val scanPaths = mutableListOf<String>()
 
                 for (audioFile in audioFiles) {
                     val publicAudio = File(publicMusicDir, audioFile.name)
@@ -243,28 +251,48 @@ class YtDlpDownloadManager(
                         audioFile.copyTo(publicAudio, overwrite = true)
                         scanPaths.add(publicAudio.absolutePath)
                     } catch (e: Exception) {
-                        Log.e(TAG, "Failed to copy audio file", e)
+                        Log.e("YtDlpDownload", "Failed to copy audio file", e)
                         scanPaths.add(audioFile.absolutePath)
                     }
+
                     if (downloadWithLyrics) {
-                        val base = audioFile.nameWithoutExtension
-                        val publicLrc = File(publicMusicDir, "$base.lrc")
-                        val lrc = subFiles.firstOrNull { it.extension.equals("lrc", true) && it.name.startsWith(base) }
-                        val sub = subFiles.firstOrNull { it.name.startsWith(base) }
-                        try {
-                            when {
-                                lrc != null && lrc.length() > 0 -> {
-                                    lrc.copyTo(publicLrc, overwrite = true)
-                                    lyricsSynced = publicLrc.length() > 0L
-                                }
-                                sub != null -> {
-                                    lyricsSynced =
-                                        com.example.tidemusic.util.SubtitleToLrcConverter.convertToLrc(sub, publicLrc) &&
-                                            publicLrc.exists() && publicLrc.length() > 0L
-                                    if (!lyricsSynced) try { if (publicLrc.exists()) publicLrc.delete() } catch (_: Exception) {}
-                                }
+                        val baseName = audioFile.nameWithoutExtension
+                        val publicLrc = File(publicMusicDir, "$baseName.lrc")
+
+                        val matchingLrc = lrcFiles.firstOrNull { it.nameWithoutExtension.equals(baseName, true) }
+                            ?: lrcFiles.firstOrNull {
+                                it.name.startsWith(baseName, true) && it.nameWithoutExtension.endsWith("-orig", true)
                             }
-                        } catch (_: Exception) {}
+                            ?: lrcFiles.firstOrNull { it.name.startsWith(baseName, true) || it.name.contains(baseName) }
+
+                        if (matchingLrc != null && matchingLrc.length() > 0L) {
+                            try {
+                                matchingLrc.copyTo(publicLrc, overwrite = true)
+                                if (publicLrc.exists() && publicLrc.length() > 0L) lyricsSynced = true
+                            } catch (e: Exception) {
+                                Log.w("YtDlpDownload", "Failed copying native .lrc: ${matchingLrc.name}", e)
+                            }
+                        } else {
+                            val matchingSub = subFiles.firstOrNull {
+                                it.name.startsWith(baseName, true) && it.nameWithoutExtension.endsWith("-orig", true)
+                            } ?: subFiles.firstOrNull { it.name.startsWith(baseName, true) || it.name.contains(baseName) }
+                            if (matchingSub != null) {
+                                try {
+                                    val success = com.example.tidemusic.util.SubtitleToLrcConverter.convertToLrc(matchingSub, publicLrc)
+                                    if (success && publicLrc.exists() && publicLrc.length() > 0L) {
+                                        lyricsSynced = true
+                                    } else {
+                                        try { if (publicLrc.exists()) publicLrc.delete() } catch (_: Exception) {}
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w("YtDlpDownload", "Failed converting subtitle: ${matchingSub.name}", e)
+                                    try { if (publicLrc.exists()) publicLrc.delete() } catch (_: Exception) {}
+                                }
+                            } else {
+                                Log.i("YtDlpDownload", "No subtitles found for track: ${audioFile.name}")
+                                try { if (publicLrc.exists()) publicLrc.delete() } catch (_: Exception) {}
+                            }
+                        }
                     }
                 }
 
@@ -275,12 +303,12 @@ class YtDlpDownloadManager(
                     libraryRepository.rescanIncremental()
                     for (path in scanPaths) addPathToYtDlpPlaylist(path, url)
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed rescan/playlist", e)
+                    Log.e("YtDlpDownload", "Failed direct rescanIncremental / Download playlist", e)
                 }
 
                 val finalStatus = when {
                     lyricsSynced -> "Done • Subtitles / Synced Lyrics"
-                    downloadWithLyrics -> "Done • No Subtitles or Lyrics Found"
+                    lyricsAttempted -> "Done • No Subtitles or Lyrics Found"
                     else -> "Done • Audio Only"
                 }
                 val finalPath = scanPaths.firstOrNull() ?: publicMusicDir.absolutePath
@@ -297,14 +325,12 @@ class YtDlpDownloadManager(
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Manual yt-dlp download failed for $url", e)
+                Log.e("YtDlpDownload", "Download failed for $url", e)
                 downloadTaskDao.updateFinal(taskId, "Failed: ${e.message}", null)
                 _engineStatusMessage.value =
-                    "yt-dlp download failed: ${e.message}. The built-in Rust engine is ready to use."
+                    "yt-dlp download failed: ${e.message}. The built-in Rust engine works without any download."
             } finally {
-                try { process?.destroy() } catch (_: Exception) {}
-                if (currentProcess === process) currentProcess = null
-                try { taskDir.deleteRecursively() } catch (_: Exception) {}
+                YtDlpInitializer.destroyTask(taskId.toString())
                 val remaining = activeTasksCount.decrementAndGet()
                 if (remaining <= 0) DownloadService.stop(context)
                 else DownloadService.update(context, remaining, 100, "Processing queue...")
@@ -319,13 +345,11 @@ class YtDlpDownloadManager(
             if (song != null) {
                 libraryRepository.addSongToYtDlpPlaylist(song.id)
                 if (sourceUrl.isNotBlank()) libraryRepository.setSongSourceUrl(song.id, sourceUrl)
+            } else {
+                Log.w("YtDlpDownload", "Song not yet in library for path=$path")
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed adding to playlist", e)
+            Log.e("YtDlpDownload", "Failed adding to yt-dlp playlist", e)
         }
-    }
-
-    companion object {
-        private const val TAG = "YtDlpManual"
     }
 }

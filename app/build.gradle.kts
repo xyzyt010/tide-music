@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.tidemusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "1.9.4"
+        versionCode = 52
+        versionName = "1.9.5"
         // Only the Rust engine's bundled .so is shipped; restrict to arm64-v8a
         // and armeabi-v7a for physical Android devices.
         ndk {
@@ -82,6 +82,11 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
+            // yt-dlp Python stdlib payload is ~14MB/ABI and is downloaded
+            // manually in-app ("Download yt-dlp"); it is not bundled in the APK.
+            // The tiny libpython.so launcher + libqjs.so stay packaged so they
+            // run from nativeLibraryDir; only the payload zip is excluded.
+            excludes += "**/libpython.zip.so"
         }
     }
 }
@@ -148,8 +153,10 @@ dependencies {
   // Coil 3 — image loading + artwork decode/caching
   implementation(libs.coil.compose)
 
-  // NOTE: no youtubedl-android dependency in either flavour. yt-dlp is NOT
-  // bundled; it is downloaded manually in-app (Download section) when the user
-  // taps "Download yt-dlp". The built-in Rust engine handles fast downloads.
+  // youtubedl-android library ONLY (classes + yt-dlp zipapp resource + tiny
+  // native launchers). Its ~14MB/ABI Python stdlib payload (libpython.zip.so)
+  // is excluded from packaging and downloaded manually in-app ("Download
+  // yt-dlp"), and the ffmpeg payload is not included at all.
+  implementation("io.github.junkfood02.youtubedl-android:library:${libs.versions.youtubedl.get()}")
 
 }

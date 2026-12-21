@@ -81,20 +81,34 @@ class RustYtDlpDownloadManager(
                 return@launch
             }
 
-            // Lyrics need captions => yt-dlp engine owns that path (honest routing).
-            if (downloadWithLyrics) {
-                Log.i(TAG, "Lyrics requested, routing to yt-dlp engine")
+            _engineStatusMessage.value = null
+
+            // Lyrics need captions: route to the optional yt-dlp engine ONLY when
+            // it has actually been downloaded (Download section → ⋯ → Download
+            // yt-dlp). Otherwise the built-in Rust engine downloads the audio
+            // without lyrics — it must NEVER silently hand the job to a missing
+            // yt-dlp, which previously made every default download do nothing.
+            val ytDlpReady = runCatching { ytdlpFallback.isYtDlpInstalled() }.getOrDefault(false)
+            if (downloadWithLyrics && ytDlpReady) {
+                Log.i(TAG, "Lyrics requested and yt-dlp installed, routing to yt-dlp engine")
                 ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
                 return@launch
             }
+            if (downloadWithLyrics && !ytDlpReady) {
+                Log.i(TAG, "Lyrics requested but yt-dlp not downloaded; Rust downloads audio only")
+            }
 
-            _engineStatusMessage.value = null
-
-            // Lazy load: Rust .so + FFmpeg binary only. Python is never touched here.
+            // Load the bundled Rust native library (preloaded at app startup).
             val rustOk = RustYtDlpBridge.ensureLoaded()
             if (!rustOk) {
-                Log.i(TAG, "Rust engine unavailable, falling back to yt-dlp")
-                ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                if (ytDlpReady) {
+                    Log.i(TAG, "Rust engine unavailable, falling back to installed yt-dlp")
+                    ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                } else {
+                    _engineStatusMessage.value =
+                        "Rust engine could not load on this device (${RustYtDlpBridge.loadError ?: "unknown error"}). " +
+                            "Download yt-dlp from the ⋯ menu to enable downloads."
+                }
                 return@launch
             }
             if (!YtDlpInitializer.ensureFFmpeg(context)) {
@@ -146,11 +160,22 @@ class RustYtDlpDownloadManager(
 
                 when (rc) {
                     1 -> {
-                        // Unsupported site => same fallback contract as yt-dlp's own retry.
-                        Log.i(TAG, "Rust engine: unsupported site, falling back to yt-dlp")
-                        downloadTaskDao.updateProgress(taskId, "Switching engine...", 5)
-                        ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
-                        downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
+                        // Unsupported site: only hand over to yt-dlp if installed.
+                        if (ytDlpReady) {
+                            Log.i(TAG, "Rust engine: unsupported site, falling back to yt-dlp")
+                            downloadTaskDao.updateProgress(taskId, "Switching engine...", 5)
+                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                            downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
+                        } else {
+                            downloadTaskDao.updateFinal(
+                                taskId,
+                                "Failed: unsupported link for the built-in engine (yt-dlp not downloaded)",
+                                null,
+                            )
+                            _engineStatusMessage.value =
+                                "That link isn't supported by the built-in Rust engine. " +
+                                    "Download yt-dlp from the ⋯ menu for full site support."
+                        }
                         return@launch
                     }
                     2 -> {
@@ -191,7 +216,11 @@ class RustYtDlpDownloadManager(
                     Log.e(TAG, "Failed rescan/playlist (Rust)", e)
                 }
 
-                val finalStatus = if (converted) "Done • Audio (Rust)" else "Done • Audio (Rust, original format)"
+                val finalStatus = when {
+                    downloadWithLyrics && !ytDlpReady -> "Done • Audio (Rust) • lyrics need yt-dlp"
+                    converted -> "Done • Audio (Rust)"
+                    else -> "Done • Audio (Rust, original format)"
+                }
                 downloadTaskDao.updateFinal(taskId, finalStatus, publicAudio.absolutePath)
 
                 if (scanPaths.isNotEmpty()) {
@@ -207,13 +236,20 @@ class RustYtDlpDownloadManager(
             } catch (e: Exception) {
                 // Cross-engine fallback on Rust failure (mirrors yt-dlp's own retry).
                 if ((e.message ?: "").contains("Rust engine failed")) {
-                    Log.w(TAG, "Rust download failed, falling back to yt-dlp for $url", e)
-                    try {
-                        ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
-                        downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
-                    } catch (fe: Exception) {
-                        Log.e(TAG, "Fallback also failed", fe)
-                        downloadTaskDao.updateFinal(taskId, "Failed: ${e.message}", null)
+                    if (ytDlpReady) {
+                        Log.w(TAG, "Rust download failed, falling back to installed yt-dlp for $url", e)
+                        try {
+                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                            downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
+                        } catch (fe: Exception) {
+                            Log.e(TAG, "Fallback also failed", fe)
+                            downloadTaskDao.updateFinal(taskId, "Failed: ${e.message}", null)
+                        }
+                    } else {
+                        Log.e(TAG, "Rust download failed for $url (yt-dlp not downloaded)", e)
+                        downloadTaskDao.updateFinal(taskId, "Failed: built-in engine could not fetch this link", null)
+                        _engineStatusMessage.value =
+                            "Built-in download failed for this link. Download yt-dlp from the ⋯ menu to retry with it."
                     }
                 } else {
                     Log.e(TAG, "Rust download failed for $url", e)

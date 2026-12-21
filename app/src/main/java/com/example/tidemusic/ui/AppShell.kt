@@ -1,5 +1,12 @@
 package com.example.tidemusic.ui
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -83,6 +90,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.tidemusic.ui.common.mediaItemToSongDomain
@@ -455,253 +463,174 @@ fun AppShell(initialDeepLink: String? = null) {
         }
 
         // ── Glass dock overlay (glassDock flavour) ─────────────────────────
-        // The dock is a small floating island drawn OVER the content instead of
-        // a reserved bottom bar: the list scrolls behind it and the area around
-        // the pill is see-through (no black sidebar/bar area beneath). The empty
-        // overlay box consumes no touches — only the pill's own items do. There
-        // is NO mini-player in this flavour; the full player stays a separate
-        // screen, opened from the dock's Player tab (or the notification).
+        // Floating island drawn OVER the content: see-through around the pill,
+        // no reserved bar area. Morphs scroll-adaptively between collapsed
+        // (icons only, 48dp) and expanded (icon + readable small label, 70dp).
+        // Includes a Player cell that opens the separate full player. No
+        // mini-player in this flavour.
         if (com.example.tidemusic.BuildConfig.GLASS_DOCK && !isFullScreenDest) {
             var dockMenuOpen by remember { mutableStateOf(false) }
-            // Morphing dock: fraction 1 = expanded (icon + visible small label,
-            // 64dp tall, 28dp side margins), 0 = collapsed (icons only, 48dp
-            // tall, 58dp side margins — narrower), smoothly animated between.
             val dockLabelFraction by animateFloatAsState(
                 targetValue = dockMorphState.labelVisibility,
                 animationSpec = tween(300),
                 label = "dockMorphFraction",
             )
-            val dockSidePadding = (58f - 30f * dockLabelFraction).dp
-            val dockHeight = (48f + 20f * dockLabelFraction).dp
+            // Collapsed: narrow pill (54dp side margins). Expanded: wider pill
+            // (10dp margins) so each of the 6 cells gets enough width for its
+            // label ("Download" / "Playlists") at any font scale.
+            val dockSidePadding = (54f - 44f * dockLabelFraction).dp
+            val dockHeight = (48f + 22f * dockLabelFraction).dp
             val dockIconSize = (22f + 3f * dockLabelFraction).dp
+            val dockGlassFill = TideColors.surfaceElevated.copy(alpha = 0.62f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(10f),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                            val dockGlassFill = TideColors.surfaceElevated.copy(alpha = 0.62f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                        .padding(start = dockSidePadding, end = dockSidePadding, top = 6.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 400.dp)
+                            .fillMaxWidth()
+                            .height(dockHeight)
+                            .clip(RoundedCornerShape(50))
+                            .drawBehind {
+                                val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+                                drawRoundRect(color = dockGlassFill, cornerRadius = corner)
+                                val edgeW = 0.75.dp.toPx()
+                                drawRoundRect(
+                                    brush = Brush.verticalGradient(
+                                        listOf(Color.White.copy(alpha = 0.20f), Color.Transparent)
+                                    ),
+                                    topLeft = Offset(edgeW / 2f, edgeW / 2f),
+                                    size = androidx.compose.ui.geometry.Size(size.width - edgeW, size.height - edgeW),
+                                    cornerRadius = corner,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(edgeW),
+                                )
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            sections.forEachIndexed { index, navKey ->
+                                val selected = pagerState.currentPage == index
+                                val icon = when (navKey) {
+                                    Queue -> Icons.Rounded.QueueMusic
+                                    Playlists -> Icons.Rounded.PlaylistPlay
+                                    Search -> Icons.Rounded.Search
+                                    Download -> Icons.Rounded.Download
+                                    else -> Icons.Rounded.QueueMusic
+                                }
+                                val label = when (navKey) {
+                                    Queue -> "Queue"
+                                    Playlists -> "Playlists"
+                                    Search -> "Search"
+                                    Download -> "Download"
+                                    else -> ""
+                                }
+                                val cellTint by animateColorAsState(
+                                    targetValue = if (selected) TideColors.accent else TideColors.textSecondary,
+                                    animationSpec = tween(220),
+                                    label = "dockCellTint",
+                                )
+                                val cellBg by animateColorAsState(
+                                    targetValue = if (selected) TideColors.accent.copy(alpha = 0.20f) else Color.Transparent,
+                                    animationSpec = tween(220),
+                                    label = "dockCellBg",
+                                )
+                                DockCell(
+                                    icon = icon,
+                                    label = label,
+                                    selected = selected,
+                                    iconTint = cellTint,
+                                    labelColor = if (selected) TideColors.accent else TideColors.textPrimary.copy(alpha = 0.9f),
+                                    highlight = cellBg,
+                                    labelFraction = dockLabelFraction,
+                                    iconSize = dockIconSize,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = {
+                                        dockMorphState.expand()
+                                        scope.launch { pagerState.animateScrollToPage(index) }
+                                    },
+                                )
+                            }
+
+                            // Player cell: opens the separate full-screen player.
+                            val playerSelected = isPlayerExpanded
+                            val playerTint by animateColorAsState(
+                                targetValue = if (playerSelected) TideColors.accent else TideColors.textSecondary,
+                                animationSpec = tween(220),
+                                label = "dockPlayerTint",
+                            )
+                            val playerBg by animateColorAsState(
+                                targetValue = if (playerSelected) TideColors.accent.copy(alpha = 0.20f) else Color.Transparent,
+                                animationSpec = tween(220),
+                                label = "dockPlayerBg",
+                            )
+                            DockCell(
+                                icon = Icons.Rounded.PlayCircle,
+                                label = "Player",
+                                selected = playerSelected,
+                                iconTint = playerTint,
+                                labelColor = if (playerSelected) TideColors.accent else TideColors.textPrimary.copy(alpha = 0.9f),
+                                highlight = playerBg,
+                                labelFraction = dockLabelFraction,
+                                iconSize = dockIconSize,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onClick = {
+                                    dockMorphState.expand()
+                                    isPlayerExpanded = true
+                                },
+                            )
+
+                            // "More" cell — same menu as the thin bar.
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                                    .padding(start = dockSidePadding, end = dockSidePadding, top = 6.dp, bottom = 6.dp),
-                                contentAlignment = Alignment.BottomCenter,
+                                    .weight(1f)
+                                    .fillMaxHeight()
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .widthIn(max = 400.dp)
-                                        .fillMaxWidth()
-                                        .height(dockHeight)
-                                        .clip(RoundedCornerShape(50))
-                                        .drawBehind {
-                                            val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
-                                            drawRoundRect(
-                                                color = dockGlassFill,
-                                                cornerRadius = corner,
-                                            )
-                                            val edgeW = 0.75.dp.toPx()
-                                            drawRoundRect(
-                                                brush = Brush.verticalGradient(
-                                                    listOf(
-                                                        Color.White.copy(alpha = 0.20f),
-                                                        Color.Transparent,
-                                                    )
-                                                ),
-                                                topLeft = Offset(edgeW / 2f, edgeW / 2f),
-                                                size = androidx.compose.ui.geometry.Size(size.width - edgeW, size.height - edgeW),
-                                                cornerRadius = corner,
-                                                style = androidx.compose.ui.graphics.drawscope.Stroke(edgeW),
-                                            )
-                                        },
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        sections.forEachIndexed { index, navKey ->
-                                            val selected = pagerState.currentPage == index
-                                            val icon = when (navKey) {
-                                                Queue -> Icons.Rounded.QueueMusic
-                                                Playlists -> Icons.Rounded.PlaylistPlay
-                                                Search -> Icons.Rounded.Search
-                                                Download -> Icons.Rounded.Download
-                                                else -> Icons.Rounded.QueueMusic
-                                            }
-                                            val label = when (navKey) {
-                                                Queue -> "Queue"
-                                                Playlists -> "Playlists"
-                                                Search -> "Search"
-                                                Download -> "Download"
-                                                else -> ""
-                                            }
-                                            val cellBg by animateColorAsState(
-                                                targetValue = if (selected) TideColors.accent.copy(alpha = 0.18f) else Color.Transparent,
-                                                animationSpec = tween(220),
-                                                label = "dockCellBg",
-                                            )
-                                            val cellTint by animateColorAsState(
-                                                targetValue = if (selected) TideColors.accent else TideColors.textSecondary,
-                                                animationSpec = tween(220),
-                                                label = "dockCellTint",
-                                            )
-                                            // Selected cell's pill expands (inset
-                                            // collapses) with a soft spring.
-                                            val cellInset by animateDpAsState(
-                                                targetValue = if (selected) 0.dp else 3.dp,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "dockCellInset",
-                                            )
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight()
-                                                    .padding(horizontal = cellInset)
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(cellBg)
-                                                    .clickable { scope.launch { pagerState.animateScrollToPage(index) } },
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = icon,
-                                                    contentDescription = label,
-                                                    tint = cellTint,
-                                                    modifier = Modifier.size(dockIconSize),
-                                                )
-                                                if (dockLabelFraction > 0.02f) {
-                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .height((16f * dockLabelFraction).dp)
-                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Text(
-                                                            text = label,
-                                                            style = androidx.compose.ui.text.TextStyle(
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 12.sp,
-                                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                                color = if (selected) cellTint else TideColors.textPrimary.copy(alpha = 0.85f),
-                                                            ),
-                                                            maxLines = 1,
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                DockCell(
+                                    icon = Icons.Rounded.MoreVert,
+                                    label = "More",
+                                    selected = dockMenuOpen,
+                                    iconTint = TideColors.textSecondary,
+                                    labelColor = TideColors.textPrimary.copy(alpha = 0.9f),
+                                    highlight = if (dockMenuOpen) TideColors.accent.copy(alpha = 0.20f) else Color.Transparent,
+                                    labelFraction = dockLabelFraction,
+                                    iconSize = dockIconSize,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onClick = { dockMenuOpen = true },
+                                )
+                                BottomMoreDropdownMenu(
+                                    expanded = dockMenuOpen,
+                                    onDismiss = { dockMenuOpen = false },
+                                    isDarkMode = isDarkMode,
+                                    onPush = { dest -> dockMenuOpen = false; backStack.add(dest) },
+                                    onToggleDarkMode = {
+                                        dockMenuOpen = false
+                                        ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
+                                    },
+                                    onScanLibrary = {
+                                        dockMenuOpen = false
+                                        scope.launch(Dispatchers.IO) {
+                                            try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
                                         }
-
-                                        // Player cell: opens the separate full-screen
-                                        // player section (never a selected tab).
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                        ) {
-                                            val playerTint = if (isPlayerExpanded) TideColors.accent else TideColors.textSecondary
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(50))
-                                                    .clickable {
-                                                        dockMorphState.expand()
-                                                        isPlayerExpanded = true
-                                                    },
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayCircle,
-                                                    contentDescription = "Player",
-                                                    tint = playerTint,
-                                                    modifier = Modifier.size(dockIconSize),
-                                                )
-                                                if (dockLabelFraction > 0.02f) {
-                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .height((16f * dockLabelFraction).dp)
-                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Text(
-                                                            text = "Player",
-                                                            style = androidx.compose.ui.text.TextStyle(
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 12.sp,
-                                                                color = if ("Player" == "Player") playerTint else TideColors.textPrimary.copy(alpha = 0.85f),
-                                                            ),
-                                                            maxLines = 1,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // "More" cell — same menu as the thin bar.
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(50))
-                                                    .clickable { dockMenuOpen = true },
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MoreVert,
-                                                    contentDescription = "More",
-                                                    tint = TideColors.textSecondary,
-                                                    modifier = Modifier.size(dockIconSize),
-                                                )
-                                                if (dockLabelFraction > 0.02f) {
-                                                    Spacer(Modifier.height((3f * dockLabelFraction).dp))
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .height((16f * dockLabelFraction).dp)
-                                                            .alpha(dockLabelFraction.coerceIn(0f, 1f)),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Text(
-                                                            text = "More",
-                                                            style = androidx.compose.ui.text.TextStyle(
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 12.sp,
-                                                                color = TideColors.textPrimary.copy(alpha = 0.85f),
-                                                            ),
-                                                            maxLines = 1,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            BottomMoreDropdownMenu(
-                                                expanded = dockMenuOpen,
-                                                onDismiss = { dockMenuOpen = false },
-                                                isDarkMode = isDarkMode,
-                                                onPush = { dest -> dockMenuOpen = false; backStack.add(dest) },
-                                                onToggleDarkMode = {
-                                                    dockMenuOpen = false
-                                                    ServiceLocator.settingsManager.setDarkMode(!isDarkMode)
-                                                },
-                                                onScanLibrary = {
-                                                    dockMenuOpen = false
-                                                    scope.launch(Dispatchers.IO) {
-                                                        try { ServiceLocator.repository.rescanFull() } catch (_: Exception) {}
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                                    },
+                                )
                             }
+                        }
+                    }
+                }
             }
         }
 
@@ -802,6 +731,95 @@ private fun ShellContents(
                     Search -> SearchScreen(isActive = pagerState.currentPage == page)
                     Download -> DownloadScreen()
                 }
+            }
+        }
+    }
+}
+
+/**
+ * One dock destination: icon stacked over a small label (when expanded).
+ *
+ * - Highlight is a symmetric squircle-style rounded rectangle drawn with fixed
+ *   insets (no layout padding changes, so the selected bubble never warps or
+ *   shifts the cell content) — smooth accent pill around the selected tab.
+ * - The label auto-fits the cell width (measured with TextMeasurer and scaled
+ *   down only if needed), so long names such as "Download" / "Playlists" are
+ *   always fully visible on every screen width and font scale.
+ */
+@Composable
+private fun DockCell(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    iconTint: Color,
+    labelColor: Color,
+    highlight: Color,
+    labelFraction: Float,
+    iconSize: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .drawBehind {
+                if (highlight.alpha > 0.001f) {
+                    val insetH = 2.dp.toPx()
+                    val insetV = 3.dp.toPx()
+                    val w = (size.width - insetH * 2f).coerceAtLeast(1f)
+                    val h = (size.height - insetV * 2f).coerceAtLeast(1f)
+                    // Squircle-like rounded rectangle (40% of the short side —
+                    // softer than a sharp rectangle, squarer than a capsule).
+                    val radius = minOf(w, h) * 0.40f
+                    drawRoundRect(
+                        color = highlight,
+                        topLeft = Offset(insetH, insetV),
+                        size = androidx.compose.ui.geometry.Size(w, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val cellMaxWidth = maxWidth
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+            if (labelFraction > 0.02f) {
+                Spacer(Modifier.height((2f * labelFraction).dp))
+                val baseStyle = TextStyle(
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = labelColor,
+                )
+                val maxLabelPx = with(density) { cellMaxWidth.toPx() }.coerceAtLeast(1f)
+                val measuredWidth = remember(label, baseStyle.fontSize, density.fontScale) {
+                    textMeasurer.measure(label, baseStyle).size.width.toFloat()
+                }
+                val fitScale = (maxLabelPx / measuredWidth.coerceAtLeast(1f)).coerceIn(0.62f, 1f)
+                Text(
+                    text = label,
+                    style = baseStyle.copy(fontSize = baseStyle.fontSize * fitScale),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.alpha(labelFraction.coerceIn(0f, 1f)),
+                )
             }
         }
     }
