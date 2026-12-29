@@ -94,6 +94,7 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
     val networkStatus by viewModel.networkStatusMessage.collectAsState()
     val engineStatus by viewModel.engineStatusMessage.collectAsState()
     val downloadWithLyrics by viewModel.downloadWithLyrics.collectAsState()
+    val embedThumbnail by viewModel.embedThumbnail.collectAsState()
     val qualityKbps by viewModel.qualityKbps.collectAsState()
     val engine by viewModel.engine.collectAsState()
     val clipboard = LocalClipboardManager.current
@@ -208,6 +209,16 @@ fun DownloadScreen(viewModel: DownloadViewModel = rememberTideViewModel {
                                 label = if (downloadWithLyrics) "Auto-download Synced Lyrics: ON" else "Auto-download Synced Lyrics: OFF",
                             ) {
                                 viewModel.setDownloadWithLyrics(!downloadWithLyrics)
+                            }
+                            CenteredMenuItem(
+                                icon = if (embedThumbnail) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                label = if (embedThumbnail) {
+                                    "Embed Thumbnail as Cover Art: ON"
+                                } else {
+                                    "Embed Thumbnail as Cover Art: OFF"
+                                },
+                            ) {
+                                viewModel.setEmbedThumbnail(!embedThumbnail)
                             }
                             CenteredMenuItem(
                                 icon = Icons.Rounded.Refresh,

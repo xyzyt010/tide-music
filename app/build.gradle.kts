@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.tidemusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "1.9.5"
+        versionCode = 53
+        versionName = "1.9.6"
         // Only the Rust engine's bundled .so is shipped; restrict to arm64-v8a
         // and armeabi-v7a for physical Android devices.
         ndk {
@@ -87,6 +87,7 @@ android {
             // The tiny libpython.so launcher + libqjs.so stay packaged so they
             // run from nativeLibraryDir; only the payload zip is excluded.
             excludes += "**/libpython.zip.so"
+            excludes += "**/libffmpeg.zip.so"
         }
     }
 }
@@ -158,5 +159,9 @@ dependencies {
   // is excluded from packaging and downloaded manually in-app ("Download
   // yt-dlp"), and the ffmpeg payload is not included at all.
   implementation("io.github.junkfood02.youtubedl-android:library:${libs.versions.youtubedl.get()}")
+  // FFmpeg AAR for its tiny libffmpeg.so executable (full ffmpeg binary) and
+  // libffprobe.so. Its ~35MB/ABI payload (libffmpeg.zip.so) is excluded and
+  // downloaded on demand when thumbnail embedding is used.
+  implementation("io.github.junkfood02.youtubedl-android:ffmpeg:${libs.versions.youtubedl.get()}")
 
 }

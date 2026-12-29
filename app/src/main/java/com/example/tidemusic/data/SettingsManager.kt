@@ -281,6 +281,19 @@ class SettingsManager(context: Context) {
         return prefs.getString("downloader_engine", "rust") ?: "rust"
     }
 
+    /**
+     * Download setting: embed the video thumbnail as the song's cover art
+     * (requires the on-demand FFmpeg artwork engine, downloaded once on first
+     * use). ON by default; toggleable in Download section settings (⋯).
+     */
+    private val _embedThumbnail = MutableStateFlow(prefs.getBoolean("embed_thumbnail", true))
+    val embedThumbnail: StateFlow<Boolean> = _embedThumbnail
+
+    fun setEmbedThumbnail(enabled: Boolean) {
+        prefs.edit().putBoolean("embed_thumbnail", enabled).apply()
+        _embedThumbnail.value = enabled
+    }
+
     fun setDownloaderEngine(engine: String) {
         prefs.edit().putString("downloader_engine", engine).apply()
     }

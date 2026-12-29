@@ -97,6 +97,14 @@ class DownloadViewModel(
         _downloadWithLyrics.value = value
     }
 
+    /** Download setting: embed the video thumbnail as the song's cover art. */
+    val embedThumbnail: StateFlow<Boolean> =
+        com.example.tidemusic.di.ServiceLocator.settingsManager.embedThumbnail
+
+    fun setEmbedThumbnail(value: Boolean) {
+        com.example.tidemusic.di.ServiceLocator.settingsManager.setEmbedThumbnail(value)
+    }
+
     fun setQualityKbps(value: Int) {
         _qualityKbps.value = value
     }
@@ -134,11 +142,13 @@ class DownloadViewModel(
         // Rust is built in and ready on installation (fast path; falls back to
         // the manually downloaded yt-dlp by itself for other sites / failures /
         // lyrics). yt-dlp is the manual extra engine downloaded above.
+        val embedThumb = embedThumbnail.value
         if (_engine.value == "rust" && rustDownloadManager != null) {
             rustDownloadManager.enqueueDownload(
                 url = _url.value.trim(),
                 downloadWithLyrics = _downloadWithLyrics.value,
                 qualityKbps = _qualityKbps.value,
+                embedThumbnail = embedThumb,
             )
         } else {
             downloadManager.enqueueDownload(
@@ -146,6 +156,7 @@ class DownloadViewModel(
                 downloadWithLyrics = _downloadWithLyrics.value,
                 qualityKbps = _qualityKbps.value,
                 engine = _engine.value,
+                embedThumbnail = embedThumb,
             )
         }
         _url.value = ""

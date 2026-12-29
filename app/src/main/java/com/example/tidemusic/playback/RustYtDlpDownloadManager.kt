@@ -73,6 +73,7 @@ class RustYtDlpDownloadManager(
         downloadWithLyrics: Boolean = true,
         qualityKbps: Int = 320,
         engine: String = "rust",
+        embedThumbnail: Boolean = true,
     ) {
         scope.launch {
             val networkStatus = checkNetworkAvailability()
@@ -91,7 +92,7 @@ class RustYtDlpDownloadManager(
             val ytDlpReady = runCatching { ytdlpFallback.isYtDlpInstalled() }.getOrDefault(false)
             if (downloadWithLyrics && ytDlpReady) {
                 Log.i(TAG, "Lyrics requested and yt-dlp installed, routing to yt-dlp engine")
-                ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp", embedThumbnail)
                 return@launch
             }
             if (downloadWithLyrics && !ytDlpReady) {
@@ -103,7 +104,7 @@ class RustYtDlpDownloadManager(
             if (!rustOk) {
                 if (ytDlpReady) {
                     Log.i(TAG, "Rust engine unavailable, falling back to installed yt-dlp")
-                    ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                    ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp", embedThumbnail)
                 } else {
                     _engineStatusMessage.value =
                         "Rust engine could not load on this device (${RustYtDlpBridge.loadError ?: "unknown error"}). " +
@@ -164,7 +165,7 @@ class RustYtDlpDownloadManager(
                         if (ytDlpReady) {
                             Log.i(TAG, "Rust engine: unsupported site, falling back to yt-dlp")
                             downloadTaskDao.updateProgress(taskId, "Switching engine...", 5)
-                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp", embedThumbnail)
                             downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
                         } else {
                             downloadTaskDao.updateFinal(
@@ -200,10 +201,53 @@ class RustYtDlpDownloadManager(
                 )
                 if (!publicMusicDir.exists()) publicMusicDir.mkdirs()
 
-                val baseTitle = sanitizeFileName(url)
-                // Same convert step yt-dlp does via --extract-audio: try FFmpeg binary,
-                // fall back to the original container (still playable/indexed).
-                val (publicAudio, converted) = convertToMp3OrKeep(rawFile, publicMusicDir, baseTitle, qualityKbps)
+                // Resolve real title/artist/thumbnail via YouTube oEmbed when
+                // possible (Rust only returns raw audio bytes).
+                val meta = withContext(Dispatchers.IO) { ThumbnailEngine.fetchMeta(url) }
+                val displayTitle = meta?.title?.takeIf { it.isNotBlank() }
+                val baseTitle = sanitizeTitle(displayTitle) ?: sanitizeFileName(url)
+
+                var publicAudio: File
+                var converted = false
+                var embedded = false
+                if (embedThumbnail) {
+                    // One-time ~35MB FFmpeg payload download on first use (progress shown).
+                    val ready = ThumbnailEngine.ensureReady(context) { frac ->
+                        val mapped = (88f + frac.coerceIn(0f, 1f) * 6f).toInt().coerceIn(88, 94)
+                        val prev = lastReportedProgress.get()
+                        if (mapped > prev && lastReportedProgress.compareAndSet(prev, mapped)) {
+                            DownloadService.update(context, activeTasksCount.get(), mapped, url)
+                            scope.launch { downloadTaskDao.updateProgress(taskId, "Preparing artwork engine…", mapped) }
+                        }
+                    }
+                    val thumbFile = if (ready) ThumbnailEngine.fetchThumbnail(url, meta, taskDir) else null
+                    val outMp3 = File(publicMusicDir, "$baseTitle.mp3")
+                    lastReportedProgress.set(96)
+                    DownloadService.update(context, activeTasksCount.get(), 96, url)
+                    downloadTaskDao.updateProgress(taskId, "Embedding artwork…", 96)
+                    val ok = if (ready) {
+                        ThumbnailEngine.convertAndEmbed(
+                            context, rawFile, thumbFile, outMp3,
+                            displayTitle, meta?.artist, qualityKbps,
+                        )
+                    } else false
+                    if (ok) {
+                        publicAudio = outMp3
+                        converted = true
+                        embedded = thumbFile != null
+                    } else {
+                        val keep = File(publicMusicDir, "$baseTitle.m4a")
+                        publicAudio = try {
+                            rawFile.copyTo(keep, overwrite = true); keep
+                        } catch (_: Exception) { rawFile }
+                    }
+                } else {
+                    // No thumbnail request: keep original container (fast, no FFmpeg).
+                    val keep = File(publicMusicDir, "$baseTitle.m4a")
+                    publicAudio = try {
+                        rawFile.copyTo(keep, overwrite = true); keep
+                    } catch (_: Exception) { rawFile }
+                }
 
                 val scanPaths = mutableListOf(publicAudio.absolutePath)
                 try { taskDir.deleteRecursively() } catch (_: Exception) {}
@@ -217,9 +261,10 @@ class RustYtDlpDownloadManager(
                 }
 
                 val finalStatus = when {
+                    !converted -> "Done • Audio (Rust, original format)"
+                    embedded -> "Done • Audio (Rust) • cover art embedded"
                     downloadWithLyrics && !ytDlpReady -> "Done • Audio (Rust) • lyrics need yt-dlp"
-                    converted -> "Done • Audio (Rust)"
-                    else -> "Done • Audio (Rust, original format)"
+                    else -> "Done • Audio (Rust)"
                 }
                 downloadTaskDao.updateFinal(taskId, finalStatus, publicAudio.absolutePath)
 
@@ -239,7 +284,7 @@ class RustYtDlpDownloadManager(
                     if (ytDlpReady) {
                         Log.w(TAG, "Rust download failed, falling back to installed yt-dlp for $url", e)
                         try {
-                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp")
+                            ytdlpFallback.enqueueDownload(url, downloadWithLyrics, qualityKbps, "yt-dlp", embedThumbnail)
                             downloadTaskDao.updateFinal(taskId, "Done • Handed to yt-dlp", null)
                         } catch (fe: Exception) {
                             Log.e(TAG, "Fallback also failed", fe)
@@ -291,51 +336,11 @@ class RustYtDlpDownloadManager(
         return "rust_$id"
     }
 
-    /**
-     * Best-effort MP3 convert using the already-bundled FFmpeg binary
-     * (extracted by [YtDlpInitializer.ensureFFmpeg], no Python involved).
-     * Returns (file, converted=true/false). Never throws: falls back to [raw].
-     */
-    private fun convertToMp3OrKeep(raw: File, outDir: File, base: String, qualityKbps: Int): Pair<File, Boolean> {
-        val target = File(outDir, "$base.mp3")
-        val ffmpegBin = findFfmpegBinary()
-        if (ffmpegBin == null) {
-            val keep = File(outDir, "$base.m4a")
-            return try {
-                raw.copyTo(keep, overwrite = true); Pair(keep, false)
-            } catch (_: Exception) { Pair(raw, false) }
-        }
-        val q = when (qualityKbps) {
-            320 -> "0"; 192 -> "2"; 128 -> "5"; else -> "0"
-        }
-        return try {
-            // Equivalent of yt-dlp `-x --audio-format mp3 --audio-quality <q>`.
-            val proc = ProcessBuilder(
-                ffmpegBin.absolutePath, "-y", "-i", raw.absolutePath,
-                "-vn", "-c:a", "libmp3lame", "-q:a", q, target.absolutePath,
-            ).redirectErrorStream(true).start()
-            val done = proc.waitFor(5, TimeUnit.MINUTES)
-            if (done && proc.exitValue() == 0 && target.exists() && target.length() > 0L) {
-                Pair(target, true)
-            } else {
-                try { if (target.exists()) target.delete() } catch (_: Exception) {}
-                val keep = File(outDir, "$base.m4a")
-                raw.copyTo(keep, overwrite = true); Pair(keep, false)
-            }
-        } catch (_: Exception) {
-            try {
-                val keep = File(outDir, "$base.m4a")
-                raw.copyTo(keep, overwrite = true); Pair(keep, false)
-            } catch (_: Exception) { Pair(raw, false) }
-        }
+    private fun sanitizeTitle(title: String?): String? {
+        val cleaned = title?.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            ?.replace(Regex("\\s+"), " ")?.trim()?.take(90)
+        return cleaned?.takeIf { it.isNotBlank() }
     }
-
-    private fun findFfmpegBinary(): File? = try {
-        val root = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg")
-        if (!root.exists()) return null
-        root.walkTopDown().firstOrNull { it.isFile && (it.name == "ffmpeg" || it.name.startsWith("ffmpeg")) && it.canExecute() }
-            ?: root.walkTopDown().firstOrNull { it.isFile && it.name == "ffmpeg" }
-    } catch (_: Exception) { null }
 
     companion object {
         private const val TAG = "RustYtDlp"

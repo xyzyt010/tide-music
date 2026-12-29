@@ -122,6 +122,7 @@ class YtDlpDownloadManager(
         downloadWithLyrics: Boolean = true,
         qualityKbps: Int = 320,
         engine: String = "yt-dlp",
+        embedThumbnail: Boolean = true,
     ) {
         scope.launch {
             val networkStatus = checkNetworkAvailability()
@@ -183,12 +184,45 @@ class YtDlpDownloadManager(
                     }
                 }
 
+                // Embed-thumbnail needs the on-demand FFmpeg artwork engine
+                // (one-time download). If it can't be prepared, fall back to
+                // native audio without artwork so the download still succeeds.
+                var useEmbedArt = embedThumbnail
+                if (useEmbedArt) {
+                    downloadTaskDao.updateProgress(taskId, "Preparing artwork engine…", maxOf(lastReportedProgress.get(), 8))
+                    val ready = ThumbnailEngine.ensureReady(context) { frac ->
+                        val mapped = (8f + frac.coerceIn(0f, 1f) * 10f).toInt().coerceIn(8, 18)
+                        val prev = lastReportedProgress.get()
+                        if (mapped > prev && lastReportedProgress.compareAndSet(prev, mapped)) {
+                            DownloadService.update(context, activeTasksCount.get(), mapped, url)
+                            scope.launch {
+                                downloadTaskDao.updateProgress(taskId, "Preparing artwork engine…", mapped)
+                            }
+                        }
+                    }
+                    if (!ready) {
+                        Log.w("YtDlpDownload", "Artwork engine unavailable; continuing without embedded thumbnail")
+                        useEmbedArt = false
+                    }
+                }
+                val embedArtUsed = useEmbedArt
+                val qualityOpt = when (qualityKbps) { 320 -> "0"; 192 -> "2"; 128 -> "5"; else -> "0" }
+
                 fun buildRequest(withLyrics: Boolean): YoutubeDLRequest {
                     val req = YoutubeDLRequest(url)
                     req.addOption("-o", taskDir.absolutePath + "/%(title)s.%(ext)s")
-                    // No FFmpeg payload: pick the best single native audio
-                    // container (no merging/transcoding needed).
-                    req.addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=webm]/bestaudio/best")
+                    if (embedArtUsed) {
+                        // MP3 + embedded thumbnail cover art + title/artist tags.
+                        req.addOption("-x")
+                        req.addOption("--audio-format", "mp3")
+                        req.addOption("--audio-quality", qualityOpt)
+                        req.addOption("--embed-thumbnail")
+                        req.addOption("--convert-thumbnails", "jpg")
+                        req.addOption("--embed-metadata")
+                    } else {
+                        // No FFmpeg: pick the best single native audio container.
+                        req.addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=opus]/bestaudio[ext=webm]/bestaudio/best")
+                    }
                     req.addOption("--no-playlist")
                     req.addOption("--no-mtime")
                     req.addOption("--force-ipv4")
@@ -199,7 +233,7 @@ class YtDlpDownloadManager(
                         req.addOption("--write-auto-subs")
                         req.addOption("--sub-langs", "en.*,en,eng,en-US,en-GB,.*-orig,-live_chat")
                         req.addOption("--sub-format", "vtt/srt/best")
-                        // Subtitles are converted to .lrc in-app (no ffmpeg).
+                        // Subtitles are converted to .lrc in-app.
                     }
                     return req
                 }
@@ -306,7 +340,10 @@ class YtDlpDownloadManager(
                     Log.e("YtDlpDownload", "Failed direct rescanIncremental / Download playlist", e)
                 }
 
+                val hasEmbeddedArt = embedArtUsed && audioFiles.any { it.extension.equals("mp3", true) }
                 val finalStatus = when {
+                    hasEmbeddedArt && lyricsSynced -> "Done • Synced Lyrics • cover art embedded"
+                    hasEmbeddedArt -> "Done • Audio (MP3) • cover art embedded"
                     lyricsSynced -> "Done • Subtitles / Synced Lyrics"
                     lyricsAttempted -> "Done • No Subtitles or Lyrics Found"
                     else -> "Done • Audio Only"
